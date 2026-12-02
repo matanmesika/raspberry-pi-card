@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.22.14';
+const CARD_VERSION = '1.22.15';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -493,6 +493,9 @@ const STYLE = `
   .head small { font-size: .85rem; color: var(--rp-muted); }
   .head .pill { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--rp-ok); background: color-mix(in srgb, var(--rp-ok) 14%, transparent); cursor: pointer; }
   .head .pill ha-icon { --mdc-icon-size: 16px; }
+  /* Parts of the line under the name open their entity. */
+  .lnk { cursor: pointer; border-radius: 6px; padding: 0 2px; transition: background .15s, box-shadow .15s; }
+  .lnk:hover { background: color-mix(in srgb, var(--rp-accent) 16%, transparent); }
   .head .pill.danger { color: var(--rp-danger); background: color-mix(in srgb, var(--rp-danger) 14%, transparent); }
   .head .pill[hidden] { display: none; }
   /* Fixed height: the card never changes size when you switch sections. */
@@ -528,7 +531,8 @@ const STYLE = `
   .act { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 7px 10px; border: var(--rp-bw) solid var(--rp-line); border-radius: var(--rp-r); background: transparent; color: var(--rp-text); font: inherit; text-align: start; cursor: pointer; transition: background .2s, border-color .2s; }
   .act ha-icon { flex: none; color: var(--rp-accent); --mdc-icon-size: 20px; }
   .act span { display: flex; flex-direction: column; min-width: 0; }
-  .act b { font-size: 14px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Buttons and tiles read the same way, title first: the name in bold, what it did (or shows) under it a little smaller. */
+  .act b { font-size: 13px; font-weight: 600; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .act small { font-size: 12px; line-height: 1.25; color: var(--rp-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .act.wide { grid-column: span 2; }
   .act.armed { border-color: var(--rp-accent); background: color-mix(in srgb, var(--rp-accent) 16%, transparent); }
@@ -559,8 +563,8 @@ const STYLE = `
   .tile.danger ha-icon, .tile.danger .v { color: var(--rp-danger); }
   .tile.ok .v { color: var(--rp-ok); }
   .tile div { display: flex; flex-direction: column; min-width: 0; }
-  .tile .k { font-size: 12px; line-height: 1.25; color: var(--rp-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .tile .v { font-size: 15px; line-height: 1.3; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .k { font-size: 13px; line-height: 1.3; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .v { font-size: 12px; line-height: 1.25; font-weight: 500; color: var(--rp-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tile .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--rp-fill); }
   .tile .bar span { display: block; height: 100%; border-radius: 0 3px 3px 0; background: var(--rp-accent); }
   .tile.warn .bar span { background: var(--rp-warn); }
@@ -595,7 +599,23 @@ class RaspberryPiCard extends HTMLElement {
     if (!this._built) this._build();
     this._loadInfo();
     this._selfHeal();
+    // Home Assistant hands every card a new hass on each state change in the house (several times a second);
+    // redraw only when something this card shows changed. The 30-second tick keeps the uptime moving.
+    if (this._root && !this._sheet && !this._changed(hass)) return;
     this._render();
+  }
+
+  /** True when one of the card's own entities, an update, the theme or the user changed since the last look. */
+  _changed(hass) {
+    if (this._watchFor !== this._c) {
+      this._watchFor = this._c;
+      const ids = Object.values(this._c).filter((v) => typeof v === 'string' && /^[a-z_]+\.[a-z0-9_]+$/.test(v));
+      this._watch = [...new Set([...ids, ...systemUpdates(hass), 'update.home_assistant_operating_system_update'])];
+    }
+    const sig = [...this._watch.map((id) => hass.states[id]), hass.themes?.darkMode, hass.user?.is_admin, hass.config?.version, hass.locale?.language];
+    const same = this._sig?.length === sig.length && sig.every((v, i) => v === this._sig[i]);
+    this._sig = sig;
+    return !same;
   }
 
   getCardSize() { return 8; }
@@ -999,6 +1019,8 @@ class RaspberryPiCard extends HTMLElement {
     this._render();
   }
 
+  /** The logo opens the system's hardware page (Settings → System → Hardware), the Pi being the system itself. */
+  get _logoPath() { return '/config/hardware'; }
   _more(entityId) {
     if (entityId) this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId }, bubbles: true, composed: true }));
   }
@@ -1073,6 +1095,15 @@ class RaspberryPiCard extends HTMLElement {
     root.querySelector('[data-g="cpu"]').addEventListener('click', () => this._more(this._c.cpu));
     root.querySelector('[data-g="ram"]').addEventListener('click', () => this._more(this._c.ram));
     root.querySelector('.pill').addEventListener('click', () => this._more(this._c.power));
+    // The board photo, like the logo, opens the system's hardware page.
+    const boardEl = root.querySelector('.board');
+    boardEl.setAttribute('role', 'link'); boardEl.tabIndex = 0; boardEl.title = 'Hardware';
+    const openHw = () => { history.pushState(null, '', '/config/hardware'); window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } })); };
+    boardEl.addEventListener('click', openHw);
+    boardEl.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openHw(); } });
+    const sub = root.querySelector('.sub');
+    sub.addEventListener('click', (ev) => { const id = ev.target.closest('[data-more]')?.dataset.more; if (id) this._more(id); });
+    sub.addEventListener('keydown', (ev) => { const id = ev.target.closest?.('[data-more]')?.dataset.more; if (id && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); this._more(id); } });
   }
 
   /** First tap arms the button, a second tap within 4 s runs the script. */
@@ -1206,7 +1237,12 @@ class RaspberryPiCard extends HTMLElement {
     const os = info.os?.version ? `HA OS ${info.os.version}` : info.host?.operating_system;
     const lastBoot = Date.parse(this._s(c.last_boot)?.state ?? '');
     const boot = Number.isFinite(lastBoot) ? lastBoot : info.host?.boot_timestamp ? info.host.boot_timestamp / 1000 : undefined;
-    root.querySelector('.sub').textContent = [os, boot ? `Up ${uptimeText((Date.now() - boot) / 1000)}` : ''].filter(Boolean).join(' · ') || (this._s(c.ip)?.state ?? '');
+    // Each part of the line under the name opens its own entity: the OS its update, the uptime the last-boot sensor.
+    const osUpdate = this._hass.states['update.home_assistant_operating_system_update'] ? 'update.home_assistant_operating_system_update' : undefined;
+    const link = (id, text) => id ? `<span class="lnk" role="button" tabindex="0" data-more="${esc(id)}">${esc(text)}</span>` : esc(text);
+    const subHtml = [os && link(osUpdate, os), boot && link(c.last_boot, `Up ${uptimeText((Date.now() - boot) / 1000)}`)].filter(Boolean).join(' · ') || link(c.ip, this._s(c.ip)?.state ?? '');
+    const subEl = root.querySelector('.sub');
+    if (subEl.dataset.html !== subHtml) { subEl.dataset.html = subHtml; subEl.innerHTML = subHtml; }
     // Logo and board photo come with the card, so they show as soon as the dashboard loads.
     const badge = root.querySelector('.badge'), logo = badge.querySelector('img');
     const logoSrc = RP_LOGO;
@@ -1460,6 +1496,9 @@ console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background
   const TAG = 'raspberry-pi-card';
   // Hover: anything you can tap gets a soft shadow and a ring in the card's own accent; tabs too.
   const CSS = `
+    /* The logo in the header opens the device's page in Settings. */
+    :is(.head, header) .badge { cursor: pointer; transition: box-shadow .2s ease; }
+    :is(.head, header) .badge:hover { box-shadow: var(--card-glow); }
     /* An icon keeps its place while it loads, so the text beside it never gets narrower afterwards. */
     ha-icon:not([hidden]) { min-width: var(--mdc-icon-size, 24px); min-height: var(--mdc-icon-size, 24px); }
     :host { --card-glow: 0 6px 18px rgba(0,0,0,.35), 0 0 0 1px color-mix(in srgb, var(--rp-accent) 45%, transparent); }
@@ -1482,26 +1521,89 @@ console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background
     const own = [...el.classList].filter((c) => !STATE.test(c)).sort().join('.');
     const box = el.parentElement?.closest('[class]');
     const where = box ? [...box.classList].filter((c) => !STATE.test(c)).sort().join('.') : '';
-    return `${el.localName}.${own}<${box?.localName ?? ''}.${where}`;
+    // Labels share a size within one section (tab) of a card, not across sections.
+    return `${el.closest('[data-section]')?.dataset.section ?? ''}|${el.localName}.${own}<${box?.localName ?? ''}.${where}`;
   };
-  const fit = (root, sizes) => {
+  // Whether an element is a label that can be cut with "…" is looked up once per element.
+  const LABEL = new WeakMap();
+  const isLabel = (el) => {
+    let v = LABEL.get(el);
+    if (v === undefined) { v = getComputedStyle(el).textOverflow === 'ellipsis'; LABEL.set(el, v); }
+    return v;
+  };
+  // s: { sizes, bases, outliers } per card. Only groups that are new or have a label cut are measured again,
+  // so a redraw that changes a few values costs one layout, not a few per group.
+  const fit = (root, s) => {
     const groups = new Map();
     for (const el of root.querySelectorAll('*')) {
       if (el.style.fontSize && el.dataset.fit === undefined) continue;
-      if (!el.clientWidth || getComputedStyle(el).textOverflow !== 'ellipsis') continue;
+      if (!el.clientWidth || !isLabel(el)) continue;
       const key = kind(el);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(el);
     }
+    // 1) Writes only: a new label in a group that already has its size takes it straight away.
     for (const [key, els] of groups) {
+      const size = s.sizes.get(key), base = s.bases.get(key);
+      if (size === undefined || base === undefined) continue;
+      for (const el of els) if (el.dataset.fit === undefined) { el.style.fontSize = size < base ? `${size}px` : ''; el.dataset.fit = ''; }
+    }
+    // 2) Reads only: which groups are new, or have a label that is cut now (other than one too long at any size).
+    const todo = [...groups].filter(([key, els]) => !s.sizes.has(key)
+      || els.some((el) => el.scrollWidth > el.clientWidth && !s.outliers.get(key)?.has(el.textContent)));
+    // 3) Only those are fitted again.
+    for (const [key, els] of todo) {
       els.forEach((el) => { el.style.fontSize = ''; });
       const base = parseFloat(getComputedStyle(els[0]).fontSize);
-      let size = Math.min(sizes.get(key) ?? base, base);
+      let size = Math.min(s.sizes.get(key) ?? base, base);
       const set = () => els.forEach((el) => { el.style.fontSize = size < base ? `${size}px` : ''; el.dataset.fit = ''; });
-      set();
-      while (els.some((el) => el.scrollWidth > el.clientWidth) && size > base * 0.75) { size -= 0.5; set(); }
-      sizes.set(key, size);
+      // A label too long to fit even at the smallest size is cut with "…" instead, and doesn't make the others smaller.
+      const keep = size;
+      size = base * 0.75; set();
+      const fitting = els.filter((el) => el.scrollWidth <= el.clientWidth);
+      s.outliers.set(key, new Set(els.filter((el) => !fitting.includes(el)).map((el) => el.textContent)));
+      size = keep; set();
+      while (fitting.some((el) => el.scrollWidth > el.clientWidth) && size > base * 0.75) { size -= 0.5; set(); }
+      s.sizes.set(key, size); s.bases.set(key, base);
     }
+  };
+  // A link to this card (…?card=<tag>, and &entity=<id> when the page has more than one) scrolls to it and
+  // makes it glow once; the dashboard's pop-ups use it to jump to a device's own page.
+  const focus = (card) => {
+    const q = new URLSearchParams(location.search);
+    if (q.get('card') !== TAG) return;
+    const want = q.get('entity');
+    if (want && card._config?.entity !== want) return;
+    setTimeout(() => {
+      if (!card.isConnected) return;
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const ring = 'color-mix(in srgb, var(--primary-color) 70%, transparent)';
+      card.animate([{ boxShadow: '0 0 0 0 transparent' }, { boxShadow: `0 0 0 3px ${ring}`, offset: 0.25 }, { boxShadow: `0 0 0 3px ${ring}`, offset: 0.7 }, { boxShadow: '0 0 0 0 transparent' }], { duration: 2200, easing: 'ease-out' });
+      q.delete('card'); q.delete('entity');
+      history.replaceState(history.state, '', `${location.pathname}${q.toString() ? `?${q}` : ''}${location.hash}`);
+    }, 450);
+  };
+  // Tapping the logo in the header opens the device's page in Settings (its integration, entities and logs).
+  const deviceOf = (card) => {
+    const direct = card._dev?.id ?? card._device?.id;
+    if (direct) return direct;
+    const entities = (card._hass ?? card.hass)?.entities ?? {};
+    const ids = [];
+    const take = (v) => { if (typeof v === 'string' && /^[a-z_]+\.[a-z0-9_]+$/.test(v) && !ids.includes(v)) ids.push(v); };
+    for (const src of [card._entity, card._config?.entity, card._config, card._c, card._roles, card._map, card._entities]) {
+      if (src && typeof src === 'object') Object.values(src).forEach(take); else take(src);
+    }
+    return ids.map((id) => entities[id]?.device_id).find(Boolean);
+  };
+  const openDevice = (card, ev) => {
+    const badge = ev.composedPath().find((el) => el instanceof Element && el.classList.contains('badge') && el.closest('.head, header'));
+    // A card can name its own page (the Raspberry Pi card opens the hardware page); otherwise the device's page.
+    const id = badge && !card._logoPath && deviceOf(card);
+    const path = badge && (card._logoPath ?? (id ? `/config/devices/device/${id}` : undefined));
+    if (!path) return;
+    ev.stopPropagation();
+    history.pushState(null, '', path);
+    window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
   };
   const setup = (card) => {
     const root = card.shadowRoot;
@@ -1509,15 +1611,22 @@ console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background
     card.__shared = true;
     const s = style();
     if (s && !root.adoptedStyleSheets.includes(s)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, s];
-    // New text is fitted before the browser draws it, so a label never shows big and then shrinks;
-    // a new card width starts the sizes over, a moment after the resize.
-    const sizes = new Map();
-    let timer;
-    const later = () => { clearTimeout(timer); timer = setTimeout(() => { sizes.clear(); fit(root, sizes); }, 100); };
-    card.__sharedObs = [new MutationObserver(() => { fit(root, sizes); requestAnimationFrame(() => fit(root, sizes)); }), new ResizeObserver(later)];
+    // New text is fitted before the browser draws it, so a label never shows big and then shrinks.
+    // A new card width (the dashboard laying itself out while it loads, a turned phone) starts the sizes over
+    // straight away, also before the browser draws, and so does the font finishing loading.
+    const sizes = { sizes: new Map(), bases: new Map(), outliers: new Map() };
+    const later = () => { sizes.sizes.clear(); sizes.bases.clear(); sizes.outliers.clear(); fit(root, sizes); };
+    // The second look, a frame later, catches an icon or font that finished loading; it only measures what changed.
+    let next = 0;
+    card.__sharedObs = [new MutationObserver(() => { fit(root, sizes); cancelAnimationFrame(next); next = requestAnimationFrame(() => fit(root, sizes)); }), new ResizeObserver(later)];
     card.__sharedObs[0].observe(root, { childList: true, subtree: true, characterData: true });
     card.__sharedObs[1].observe(card);
     later();
+    document.fonts?.ready?.then(() => { if (card.isConnected) later(); });
+    card.__focus = () => focus(card);
+    window.addEventListener('location-changed', card.__focus);
+    focus(card);
+    if (!root.__deviceLink) { root.__deviceLink = true; root.addEventListener('click', (ev) => openDevice(card, ev)); }
     return true;
   };
   const patch = (C) => {
@@ -1532,6 +1641,7 @@ console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background
     };
     C.prototype.disconnectedCallback = function (...args) {
       this.__sharedObs?.forEach((o) => o.disconnect());
+      if (this.__focus) window.removeEventListener('location-changed', this.__focus);
       this.__shared = false;
       return disconnected?.apply(this, args);
     };

@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.22.9';
+const CARD_VERSION = '1.22.10';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -498,8 +498,9 @@ const STYLE = `
   /* Fixed height: the card never changes size when you switch sections. */
   .body { box-sizing: border-box; height: var(--raspberry-height, 500px); padding: 12px 18px 14px; display: flex; flex-direction: column; gap: 14px; overflow: hidden; }
   .hero { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); align-items: center; gap: 12px; }
-  .board { position: relative; aspect-ratio: 1; max-height: 170px; width: 100%; display: grid; place-items: center; border-radius: 18px; cursor: pointer; }
-  .board img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 8px 18px rgba(0,0,0,.35)); }
+  /* The photo keeps its proportions at any card width: a fixed-height frame, the picture contained inside it. */
+  .board { position: relative; width: 100%; max-width: 260px; height: 170px; justify-self: center; display: grid; place-items: center; border-radius: 18px; cursor: pointer; }
+  .board img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 8px 18px rgba(0,0,0,.35)); }
   .board img[hidden] { display: none; }
   .board ha-icon { color: var(--rp-accent); --mdc-icon-size: 72px; }
   .board ha-icon[hidden] { display: none; }
@@ -1453,3 +1454,78 @@ if (!window.customCards.some((c) => c.type === 'raspberry-pi-card')) {
   window.customCards.push({ type: 'raspberry-pi-card', name: 'Raspberry Pi Card', description: 'The Raspberry Pi that runs Home Assistant: board photo, CPU and RAM gauges, System, Network and Memory status, and maintenance buttons.', preview: true });
 }
 console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background:#c51a4a;font-weight:700;border-radius:4px 0 0 4px', 'color:#c51a4a;font-weight:700');
+/* ---- Shared look (hover glow, labels that fit) ---- */
+(() => {
+  const TAG = 'raspberry-pi-card';
+  // Hover: anything you can tap gets a soft shadow and a ring in the card's own accent; tabs too.
+  const CSS = `
+    :host { --card-glow: 0 6px 18px rgba(0,0,0,.35), 0 0 0 1px color-mix(in srgb, var(--rp-accent) 45%, transparent); }
+    :where(button, [role="button"], [role="tab"], select, a[href], .tile.link, .act) { transition: box-shadow .2s ease, background-color .2s ease, border-color .2s ease; }
+    :where(button, [role="button"], [role="tab"], select, a[href], .tile.link, .act):not(:disabled):not([disabled]):hover { box-shadow: var(--card-glow); }
+  `;
+  let sheet;
+  const style = () => {
+    if (!sheet && typeof CSSStyleSheet === 'function' && 'replaceSync' in CSSStyleSheet.prototype) {
+      sheet = new CSSStyleSheet();
+      sheet.replaceSync(CSS);
+    }
+    return sheet;
+  };
+  // Labels that would be cut with "…" shrink step by step instead, down to 75% of their size.
+  const fit = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.style.fontSize && el.dataset.fit === undefined) continue;
+      const cs = getComputedStyle(el);
+      if (cs.textOverflow !== 'ellipsis' || !el.clientWidth) continue;
+      el.style.fontSize = '';
+      let size = parseFloat(getComputedStyle(el).fontSize);
+      const min = size * 0.75;
+      while (el.scrollWidth > el.clientWidth && size > min) {
+        size -= 0.5;
+        el.style.fontSize = `${size}px`;
+        el.dataset.fit = '';
+      }
+    }
+  };
+  const setup = (card) => {
+    const root = card.shadowRoot;
+    if (!root || card.__shared) return !!card.__shared;
+    card.__shared = true;
+    const s = style();
+    if (s && !root.adoptedStyleSheets.includes(s)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, s];
+    let timer;
+    const later = () => { clearTimeout(timer); timer = setTimeout(() => fit(root), 250); };
+    card.__sharedObs = [new MutationObserver(later), new ResizeObserver(later)];
+    card.__sharedObs[0].observe(root, { childList: true, subtree: true, characterData: true });
+    card.__sharedObs[1].observe(card);
+    later();
+    return true;
+  };
+  const patch = (C) => {
+    if (!C || C.prototype.__sharedLook) return;
+    C.prototype.__sharedLook = true;
+    const connected = C.prototype.connectedCallback;
+    const disconnected = C.prototype.disconnectedCallback;
+    C.prototype.connectedCallback = function (...args) {
+      const result = connected?.apply(this, args);
+      if (!setup(this)) requestAnimationFrame(() => setup(this));
+      return result;
+    };
+    C.prototype.disconnectedCallback = function (...args) {
+      this.__sharedObs?.forEach((o) => o.disconnect());
+      this.__shared = false;
+      return disconnected?.apply(this, args);
+    };
+    // A card whose shadow root is made after it's attached (on the first hass) is picked up here.
+    const hassDesc = Object.getOwnPropertyDescriptor(C.prototype, 'hass');
+    if (hassDesc?.set) {
+      Object.defineProperty(C.prototype, 'hass', {
+        ...hassDesc,
+        set(value) { hassDesc.set.call(this, value); if (!this.__shared && this.isConnected) setup(this); },
+      });
+    }
+  };
+  if (customElements.get(TAG)) patch(customElements.get(TAG));
+  else customElements.whenDefined(TAG).then(() => patch(customElements.get(TAG)));
+})();
+/* ---- end shared look ---- */

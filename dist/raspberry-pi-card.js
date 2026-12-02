@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.22.10';
+const CARD_VERSION = '1.22.11';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -523,7 +523,8 @@ const STYLE = `
   .tabs button.active { color: var(--rp-text); font-weight: 700; background: var(--ha-card-background, var(--card-background-color, #fff)); box-shadow: 0 1px 4px rgba(0,0,0,.18); }
   .tabs button.active ha-icon { color: var(--rp-accent); }
   /* Narrow cards: only the open tab keeps its label. */
-  @container (max-width: 440px) { .tabs { grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); } .tabs button:not(.active) .lbl { display: none; } .tabs button.active { grid-column: span 1; } }
+  /* Narrow card: every tab keeps its name, under its icon and a little smaller, so all of them fit. */
+  @container (max-width: 440px) { .tabs { grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); } .tabs button { flex-direction: column; gap: 2px; padding: 6px 2px; font-size: 11px; } .tabs button .lbl { max-width: 100%; overflow: hidden; text-overflow: ellipsis; } .tabs button.active { grid-column: span 1; } }
   .act { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 7px 10px; border: var(--rp-bw) solid var(--rp-line); border-radius: var(--rp-r); background: transparent; color: var(--rp-text); font: inherit; text-align: start; cursor: pointer; transition: background .2s, border-color .2s; }
   .act ha-icon { flex: none; color: var(--rp-accent); --mdc-icon-size: 20px; }
   .act span { display: flex; flex-direction: column; min-width: 0; }

@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.22.7';
+const CARD_VERSION = '1.22.8';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -498,7 +498,7 @@ const STYLE = `
   /* Fixed height: the card never changes size when you switch sections. */
   .body { box-sizing: border-box; height: var(--raspberry-height, 500px); padding: 12px 18px 14px; display: flex; flex-direction: column; gap: 14px; overflow: hidden; }
   .hero { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); align-items: center; gap: 12px; }
-  .board { position: relative; aspect-ratio: 1; max-height: 170px; width: 100%; display: grid; place-items: center; border-radius: 18px; background: radial-gradient(circle at 50% 55%, color-mix(in srgb, var(--rp-accent) 18%, transparent), transparent 70%); cursor: pointer; }
+  .board { position: relative; aspect-ratio: 1; max-height: 170px; width: 100%; display: grid; place-items: center; border-radius: 18px; cursor: pointer; }
   .board img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 8px 18px rgba(0,0,0,.35)); }
   .board img[hidden] { display: none; }
   .board ha-icon { color: var(--rp-accent); --mdc-icon-size: 72px; }

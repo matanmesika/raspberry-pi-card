@@ -1,13 +1,12 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.22.16';
+const CARD_VERSION = '1.22.17';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
 const RP_LOGO = 'data:image/png;base64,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';
 
-const pad = (n) => String(n).padStart(2, '0');
 const esc = (text) => String(text ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const num = (state) => { const n = Number(state?.state); return state && Number.isFinite(n) ? n : undefined; };
 const round = (n, d = 1) => (n === undefined ? undefined : Number(n.toFixed(d)));
@@ -113,23 +112,6 @@ const cleanupSchedules = (c) => {
   return [{ days: cleanupDays(c), time: t(c.cleanup_time), enabled: c.weekly_cleanup !== false }];
 };
 /** When the next scheduled cleanup runs (the browser's clock), or undefined. */
-const nextRun = (list) => {
-  const now = new Date(); let best;
-  for (const x of list.filter((y) => y.enabled && y.days.length)) {
-    const [hh, mm] = x.time.split(':').map(Number);
-    for (let i = 0; i < 8; i++) {
-      const d = new Date(now); d.setDate(now.getDate() + i); d.setHours(hh, mm, 0, 0);
-      if (d > now && x.days.includes(DAYS[d.getDay()][0])) { if (!best || d < best) best = d; break; }
-    }
-  }
-  return best;
-};
-const nextText = (d) => {
-  if (!d) return '';
-  const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  return days === 0 ? `Today ${hm}` : days === 1 ? `Tomorrow ${hm}` : `${DAYS[d.getDay()][2]} ${hm}`;
-};
 const daysText = (days) => days.length === 7 ? 'Every day' : days.join() === 'sun,mon,tue,wed,thu' ? 'Sun–Thu' : days.join() === 'mon,tue,wed,thu,fri' ? 'Mon–Fri' : days.length === 1 ? DAYS.find(([v]) => v === days[0])[2] : days.map((x) => DAYS.find(([v]) => v === x)[1]).join(', ');
 const TAG = 'rpi_'; // trigger ids and branch aliases the card owns inside an automation
 const BRANCH = { alerts: 'Raspberry Pi - health alerts', cleanup: 'Raspberry Pi - weekly cleanup' };

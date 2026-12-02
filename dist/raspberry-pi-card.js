@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.22.13';
+const CARD_VERSION = '1.22.14';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -1460,6 +1460,8 @@ console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background
   const TAG = 'raspberry-pi-card';
   // Hover: anything you can tap gets a soft shadow and a ring in the card's own accent; tabs too.
   const CSS = `
+    /* An icon keeps its place while it loads, so the text beside it never gets narrower afterwards. */
+    ha-icon:not([hidden]) { min-width: var(--mdc-icon-size, 24px); min-height: var(--mdc-icon-size, 24px); }
     :host { --card-glow: 0 6px 18px rgba(0,0,0,.35), 0 0 0 1px color-mix(in srgb, var(--rp-accent) 45%, transparent); }
     :where(button, [role="button"], [role="tab"], select, a[href], .tile.link, .act) { transition: box-shadow .2s ease, background-color .2s ease, border-color .2s ease; }
     :where(button, [role="button"], [role="tab"], select, a[href], .tile.link, .act):not(:disabled):not([disabled]):hover { box-shadow: var(--card-glow); }
@@ -1512,7 +1514,7 @@ console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background
     const sizes = new Map();
     let timer;
     const later = () => { clearTimeout(timer); timer = setTimeout(() => { sizes.clear(); fit(root, sizes); }, 100); };
-    card.__sharedObs = [new MutationObserver(() => fit(root, sizes)), new ResizeObserver(later)];
+    card.__sharedObs = [new MutationObserver(() => { fit(root, sizes); requestAnimationFrame(() => fit(root, sizes)); }), new ResizeObserver(later)];
     card.__sharedObs[0].observe(root, { childList: true, subtree: true, characterData: true });
     card.__sharedObs[1].observe(card);
     later();

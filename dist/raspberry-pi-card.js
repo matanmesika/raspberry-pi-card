@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.22.17';
+const CARD_VERSION = '1.22.18';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -100,16 +100,16 @@ const boardImage = (board, dark) => {
 const systemUpdates = (hass) => Object.values(hass?.entities ?? {}).filter((e) => e.entity_id.startsWith('update.') && (e.platform === 'raspberry_pi' || (e.platform === 'hassio' && /^update\.home_assistant_/.test(e.entity_id)))).map((e) => e.entity_id);
 
 /* ---------- Maintenance setup: the card adds its alerts and weekly cleanup to your automations ---------- */
-const SETUP_IDS = { script: 'raspberry_pi_cleanup', automation: 'raspberry_pi_health', ram: 'raspberry_pi_free_ram' };
-const DEFAULT_ALERTS = { alert_temperature: 75, alert_disk: 85, alert_ram: 90, cleanup_day: 'sun', cleanup_time: '03:30' };
+const SETUP_IDS = { script: 'raspberry_pi_cleanup', automation: 'raspberry_pi_health' };
+const DEFAULT_ALERTS = { alert_temperature: 75, alert_disk: 85, alert_ram: 90 };
 const DAYS = [['sun', 'Sun', 'Sunday'], ['mon', 'Mon', 'Monday'], ['tue', 'Tue', 'Tuesday'], ['wed', 'Wed', 'Wednesday'], ['thu', 'Thu', 'Thursday'], ['fri', 'Fri', 'Friday'], ['sat', 'Sat', 'Saturday']];
-/** The days the scheduled cleanup runs: cleanup_days (any days), or the older single cleanup_day. */
-const cleanupDays = (c) => { const d = Array.isArray(c.cleanup_days) ? c.cleanup_days.filter((x) => DAYS.some(([v]) => v === x)) : []; return d.length ? DAYS.map(([v]) => v).filter((v) => d.includes(v)) : [c.cleanup_day ?? 'sun']; };
-/** The cleanup schedules: cleanup_schedules, or the older single schedule (cleanup_days / cleanup_day + cleanup_time). */
+/** A schedule's days, in week order (Sunday when none are valid). */
+const cleanupDays = (days) => { const d = Array.isArray(days) ? days.filter((x) => DAYS.some(([v]) => v === x)) : []; return d.length ? DAYS.map(([v]) => v).filter((v) => d.includes(v)) : ['sun']; };
+/** The cleanup schedules (cleanup_schedules), or Sunday 03:30 when none are set. */
 const cleanupSchedules = (c) => {
   const t = (x) => String(x ?? '03:30').slice(0, 5);
-  if (Array.isArray(c.cleanup_schedules)) return c.cleanup_schedules.map((x) => ({ days: cleanupDays({ cleanup_days: x.days }), time: t(x.time), enabled: x.enabled !== false }));
-  return [{ days: cleanupDays(c), time: t(c.cleanup_time), enabled: c.weekly_cleanup !== false }];
+  if (Array.isArray(c.cleanup_schedules)) return c.cleanup_schedules.map((x) => ({ days: cleanupDays(x.days), time: t(x.time), enabled: x.enabled !== false }));
+  return [{ days: ['sun'], time: t(), enabled: c.weekly_cleanup !== false }];
 };
 /** When the next scheduled cleanup runs (the browser's clock), or undefined. */
 const daysText = (days) => days.length === 7 ? 'Every day' : days.join() === 'sun,mon,tue,wed,thu' ? 'Sun–Thu' : days.join() === 'mon,tue,wed,thu,fri' ? 'Mon–Fri' : days.length === 1 ? DAYS.find(([v]) => v === days[0])[2] : days.map((x) => DAYS.find(([v]) => v === x)[1]).join(', ');
@@ -179,16 +179,13 @@ const setupMaintenance = async (hass, config) => {
   // The cleanup script is the card's own, written from the options the user picked.
   await hass.callApi('POST', `config/script/config/${SETUP_IDS.script}`, cleanupScript(c, hass));
   out.cleanup_script = c.cleanup_script = `script.${SETUP_IDS.script}`;
-  // Free up RAM is a step of the same script (run alone with only: ram), so an older separate script is removed.
-  delete out.ram_script;
-  try { await hass.callApi('DELETE', `config/script/config/${SETUP_IDS.ram}`); } catch (e) { /* there was none */ }
   if ((Array.isArray(c.cleanup) ? c.cleanup : DEFAULT_CLEANUP).includes('backups')) {
     try { await hass.callWS({ type: 'backup/config/update', retention: { copies: Number(c.keep_backups ?? 3), days: null } }); } catch (e) { /* no backup integration */ }
   }
   // Everything the card schedules lives in one automation of its own ("System - Raspberry Pi").
   // Its parts are taken out of any other automation that still has them (picked before, or added by hand), so nothing runs twice.
   const own0 = await findOwn(hass);
-  const others = new Set([c.alerts_automation, c.cleanup_automation].filter(Boolean));
+  const others = new Set();
   for (const id of [c.cleanup_script, c.cpu_temperature, c.power, c.disk_usage, c.ram].filter(Boolean)) {
     try { ((await hass.callWS({ type: 'search/related', item_type: id.startsWith('script.') ? 'script' : 'entity', item_id: id })).automation ?? []).forEach((a) => others.add(a)); } catch (e) { /* search not available */ }
   }
@@ -203,31 +200,26 @@ const setupMaintenance = async (hass, config) => {
   }
   let own, had = false;
   try { own = await hass.callApi('GET', `config/automation/config/${SETUP_IDS.automation}`); had = true; } catch (e) { own = { triggers: [], conditions: [], actions: [], mode: 'queued', max: 10 }; }
-  if (!own.alias || own.alias === 'System - Raspberry Pi Health') own.alias = OWN_ALIAS;
+  if (!own.alias) own.alias = OWN_ALIAS;
   own.description = 'Made by the Raspberry Pi card: the Raspberry Pi health alerts and the scheduled cleanup (change them in the card, not here).';
   own = mergeParts(own, c.alerts !== false ? healthParts(c, 'alerts') : { triggers: [] }, 'alerts');
   own = mergeParts(own, c.weekly_cleanup !== false ? healthParts(c, 'cleanup') : { triggers: [] }, 'cleanup');
   own.actions = own.actions.filter((x) => !Array.isArray(x.choose) || x.choose.length);
   if (own.triggers.length) await hass.callApi('POST', `config/automation/config/${SETUP_IDS.automation}`, own);
   else if (had) await hass.callApi('DELETE', `config/automation/config/${SETUP_IDS.automation}`);
-  delete out.alerts_automation; delete out.cleanup_automation;
   return out;
 };
 
 /** Takes the card's alerts and scheduled cleanup out again (the script stays). */
 const teardownMaintenance = async (hass, config) => {
-  const idOf = (entityId) => hass.states[entityId]?.attributes?.id;
-  const ids = new Set([SETUP_IDS.automation, idOf(config.alerts_automation), idOf(config.cleanup_automation)].filter(Boolean));
-  for (const id of ids) {
+  for (const id of [SETUP_IDS.automation]) {
     let current;
     try { current = await hass.callApi('GET', `config/automation/config/${id}`); } catch (e) { continue; }
     const left = mergeParts(mergeParts(current, { triggers: [] }, 'alerts'), { triggers: [] }, 'cleanup');
     if (id === SETUP_IDS.automation && !left.triggers.length) await hass.callApi('DELETE', `config/automation/config/${id}`);
     else if (JSON.stringify(left.triggers) !== JSON.stringify(current.triggers ?? current.trigger ?? [])) await hass.callApi('POST', `config/automation/config/${id}`, left);
   }
-  const out = { ...config };
-  delete out.alerts_automation; delete out.cleanup_automation;
-  return out;
+  return { ...config };
 };
 
 const SECTIONS = [
@@ -586,8 +578,8 @@ class RaspberryPiCard extends HTMLElement {
     this._loadInfo();
     this._selfHeal();
     // Home Assistant hands every card a new hass on each state change in the house (several times a second);
-    // redraw only when something this card shows changed. The 30-second tick keeps the uptime moving.
-    if (this._root && !this._sheet && !this._changed(hass)) return;
+    // redraw only when something this card shows changed (pop-ups too). The 30-second tick keeps the uptime moving.
+    if (this._root && !this._changed(hass)) return;
     this._render();
   }
 
@@ -607,7 +599,7 @@ class RaspberryPiCard extends HTMLElement {
   getCardSize() { return 8; }
   getGridOptions() { return { columns: 'full', rows: 'auto', min_columns: 6 }; }
 
-  connectedCallback() { this._tick = setInterval(() => this._hass && this._render(), 30000); window.addEventListener('keydown', this._keys); }
+  connectedCallback() { this._tick = setInterval(() => this._hass && !document.hidden && this._render(), 30000); window.addEventListener('keydown', this._keys); }
   disconnectedCallback() { clearInterval(this._tick); window.removeEventListener('keydown', this._keys); this._sheet = undefined; }
   _keys = (ev) => { if (ev.key === 'Escape' && this._sheet) { this._sheet = undefined; this._render(); } };
 
@@ -782,7 +774,6 @@ class RaspberryPiCard extends HTMLElement {
     this._saving = true; this._render();
     try {
       const next = { ...(this._raw ?? this._config), weekly_cleanup: list.some((x) => x.enabled), cleanup_schedules: list.map((x) => ({ days: x.days, time: x.time, enabled: x.enabled })) };
-      delete next.cleanup_day; delete next.cleanup_days; delete next.cleanup_time;
       const out = await setupMaintenance(h, next);
       const path = location.pathname.split('/')[1];
       const url_path = path && path !== 'lovelace' ? path : null;
@@ -1334,7 +1325,7 @@ const RP_SCHEMA = [
     ] },
   ] },
 ];
-const MAINT_KEYS = ['maintenance', 'alerts', 'weekly_cleanup', 'cleanup', 'keep_backups', 'camera_clip_hours', 'cleanup_extra', 'ram_apps', 'notify', 'alert_temperature', 'alert_disk', 'alert_ram', 'cleanup_day', 'cleanup_days', 'cleanup_time', 'alerts_automation', 'cleanup_automation'];
+const MAINT_KEYS = ['maintenance', 'alerts', 'weekly_cleanup', 'cleanup', 'keep_backups', 'camera_clip_hours', 'cleanup_extra', 'ram_apps', 'notify', 'alert_temperature', 'alert_disk', 'alert_ram'];
 const RP_LABELS = { cleanup: 'The Clean up button does (pick what you want; options for things this system has show up by themselves)', keep_backups: 'Old backups: how many to keep', camera_clip_hours: 'Camera videos: delete after (hours)', cleanup_extra: 'Also run these scripts in the cleanup (your own)', alerts: 'Health alerts (only for the Pi sensors this system has)', weekly_cleanup: 'Scheduled cleanup (the days and time are set in the card: Maintenance → Scheduled cleanup)', maintenance: 'Maintenance: turn on to create one cleanup script and one automation with the Pi alerts and the scheduled cleanup (turning it off takes the alerts and the schedule out again)', name: 'Name (default: board name)', notify: 'Send alerts to (empty: Home Assistant notifications)', alert_temperature: 'Alert above (CPU)', alert_disk: 'Alert above (disk)', alert_ram: 'Alert above (RAM)', cleanup_days: 'Cleanup days (any days)', cleanup_time: 'Cleanup time', cleanup_script: 'Clean up system: script', section: 'Section shown first', cpu: 'CPU usage (%)', cpu_temperature: 'CPU temperature', ram: 'RAM usage (%)', load: 'CPU load', fan: 'Fan speed (optional)', power: 'Power supply (Raspberry Pi Power Supply Checker)', last_boot: 'Last boot (System Monitor; uptime)', memory_use: 'RAM used', memory_free: 'RAM free', swap: 'Swap usage (%)', disk_usage: 'Disk usage (%)', disk_use: 'Disk used', disk_free: 'Disk free', ip: 'IP address', throughput_in: 'Download rate', throughput_out: 'Upload rate', network_in: 'Data received', network_out: 'Data sent', packets_in: 'Packets in', packets_out: 'Packets out' };
 
 class RaspberryPiCardEditor extends HTMLElement {
@@ -1450,7 +1441,6 @@ class RaspberryPiCardEditor extends HTMLElement {
       }
       const next = on ? await setupMaintenance(this._hass, this._config) : await teardownMaintenance(this._hass, this._config);
       this._config = { ...this._config, ...next };
-      if (!on) { delete this._config.alerts_automation; delete this._config.cleanup_automation; }
       this._changed();
       this._busy = false;
       this._render();
@@ -1516,7 +1506,7 @@ console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background
     const groups = new Map();
     for (const el of root.querySelectorAll('*')) {
       if (el.style.fontSize && el.dataset.fit === undefined) continue;
-      if (!el.clientWidth || !isLabel(el)) continue;
+      if (!isLabel(el) || !el.clientWidth) continue; // the cached style check first: only labels are measured
       const key = kind(el);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(el);

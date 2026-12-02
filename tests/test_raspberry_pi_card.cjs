@@ -58,10 +58,13 @@ test('the cleanup script only uses what the system has', () => {
 });
 
 test('Free up RAM runs on its own with only: ram, then stops', () => {
-  const first = get('cleanupScript')({ cleanup: ['database'], ram_apps: ['core_x'] }, hass).sequence[0];
+  const script = get('cleanupScript')({ cleanup: ['database', 'ram_apps'] }, hass), first = script.sequence[0];
   assert.match(first.if[0].value_template, /only/);
   assert.equal(first.then.at(-1).stop, 'Free up RAM done');
-  assert.equal(first.then[0].repeat.for_each[0], 'core_x');
+  // No list of apps in the script: the card passes the apps it works out each time.
+  assert.equal(first.then[0].repeat.for_each, '{{ apps | default([]) }}');
+  assert.ok(script.fields.apps, 'the apps come in as a field');
+  assert.ok(!script.description.includes('ram_apps'), 'Free up RAM is not a scheduled step');
 });
 
 test('alerts and the schedule go into one automation part each, with the chosen days', () => {
@@ -75,4 +78,15 @@ test('alerts and the schedule go into one automation part each, with the chosen 
 test('the leftover helper commands are added only when missing', () => {
   const helpers = get('HELPERS');
   assert.equal(JSON.stringify(helpers.map((h) => h.key)), JSON.stringify(['tuya_restore', 'camera_clips', 'file_leftovers']));
+});
+
+test('Free up RAM picks the apps nothing depends on, from what the system reports (no list)', () => {
+  const spareApp = get('spareApp');
+  assert.equal(spareApp({ boot: 'auto', ingress: true, network: {}, host_network: false, discovery: [], watchdog: false }), true, 'a tool with only a web page');
+  assert.equal(spareApp({ boot: 'manual', ingress: false, network: { '80/tcp': 80 } }), true, 'set to start by hand');
+  assert.equal(spareApp({ boot: 'auto', ingress: true, network: { '3000/tcp': 3000 } }), false, 'has a network port');
+  assert.equal(spareApp({ boot: 'auto', ingress: false, network: {}, discovery: ['mqtt'] }), false, 'provides a service');
+  assert.equal(spareApp({ boot: 'auto', ingress: true, network: {}, host_network: true }), false, 'host network');
+  assert.equal(spareApp({ boot: 'auto', ingress: true, network: {}, watchdog: true }), false, 'kept up by a watchdog');
+  assert.equal(spareApp(undefined), false);
 });

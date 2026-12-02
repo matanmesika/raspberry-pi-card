@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.22.11';
+const CARD_VERSION = '1.22.12';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -1494,9 +1494,10 @@ console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background
     card.__shared = true;
     const s = style();
     if (s && !root.adoptedStyleSheets.includes(s)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, s];
+    // New text is fitted before the browser draws it, so a label never shows big and then shrinks; a resize is fitted a moment later.
     let timer;
-    const later = () => { clearTimeout(timer); timer = setTimeout(() => fit(root), 250); };
-    card.__sharedObs = [new MutationObserver(later), new ResizeObserver(later)];
+    const later = () => { clearTimeout(timer); timer = setTimeout(() => fit(root), 100); };
+    card.__sharedObs = [new MutationObserver(() => fit(root)), new ResizeObserver(later)];
     card.__sharedObs[0].observe(root, { childList: true, subtree: true, characterData: true });
     card.__sharedObs[1].observe(card);
     later();

@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.22.18';
+const CARD_VERSION = '1.22.19';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -391,7 +391,7 @@ const agoText = (iso) => {
 const STYLE = `
   /* Colours, surfaces, borders, corners and font come from the HA theme; the fallbacks only apply when the theme has none.
      The Raspberry Pi accent can be set from the theme with --raspberry-accent. */
-  :host { --rp-glow: 0 6px 18px rgba(0,0,0,.35), 0 0 0 1px color-mix(in srgb, var(--rp-accent) 45%, transparent); --rp-accent: var(--raspberry-accent, #c51a4a); --rp-ok: var(--success-color, #3fb950); --rp-warn: var(--warning-color, #f0a530); --rp-danger: var(--error-color, #e5484d); --rp-text: var(--primary-text-color); --rp-muted: var(--secondary-text-color); --rp-line: var(--ha-card-border-color, var(--divider-color)); --rp-bw: var(--ha-card-border-width, 1px); --rp-fill: var(--frosted-glass-control-surface, color-mix(in srgb, var(--primary-text-color) 6%, transparent)); --rp-r: calc(var(--ha-card-border-radius, 24px) - 10px); }
+  :host { --rp-accent: var(--raspberry-accent, #c51a4a); --rp-ok: var(--success-color, #3fb950); --rp-warn: var(--warning-color, #f0a530); --rp-danger: var(--error-color, #e5484d); --rp-text: var(--primary-text-color); --rp-muted: var(--secondary-text-color); --rp-line: var(--ha-card-border-color, var(--divider-color)); --rp-bw: var(--ha-card-border-width, 1px); --rp-fill: var(--frosted-glass-control-surface, color-mix(in srgb, var(--primary-text-color) 6%, transparent)); --rp-r: calc(var(--ha-card-border-radius, 24px) - 10px); }
   ha-card { position: relative; overflow: hidden; padding: 0; container-type: inline-size; font-family: var(--ha-font-family-body, inherit); }
   /* Pop-up (same as the author's other cards): sits on the card, never bigger than it, surface and blur from the theme,
      a Back button to leave, and the page keeps scrolling while it is open. */
@@ -401,8 +401,8 @@ const STYLE = `
   @keyframes rp-in { from { transform: scale(.985); opacity: 0; } to { transform: none; opacity: 1; } }
   .sheet header { display: flex; align-items: center; gap: 10px; padding: 10px 14px 6px; }
   .sheet h2 { margin: 0; font-size: 16px; font-weight: 600; }
-  .back { display: inline-flex; align-items: center; gap: 2px; min-height: 34px; margin-inline-start: -6px; padding: 4px 12px 4px 4px; border: 0; border-radius: 999px; color: color-mix(in srgb, var(--rp-accent) 55%, var(--primary-text-color)); background: color-mix(in srgb, var(--rp-accent) 22%, transparent); font: inherit; font-weight: 600; cursor: pointer; transition: background .2s, box-shadow .2s; }
-  .back:hover { background: color-mix(in srgb, var(--rp-accent) 32%, transparent); box-shadow: var(--rp-glow); }
+  .back { display: inline-flex; align-items: center; gap: 2px; min-height: 34px; margin-inline-start: -6px; padding: 4px 12px 4px 4px; border: 0; border-radius: 999px; color: color-mix(in srgb, var(--rp-accent) 55%, var(--primary-text-color)); background: color-mix(in srgb, var(--rp-accent) 13%, transparent); font: inherit; font-weight: 600; cursor: pointer; }
+  .back:hover { background: color-mix(in srgb, var(--rp-accent) 22%, transparent); }
   .back ha-icon { --mdc-icon-size: 22px; }
   .sheet-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: auto; padding: 4px 14px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-content: start; grid-auto-rows: max-content; }
   .sheet-body h3 { margin: 10px 2px 2px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--rp-muted); }
@@ -412,10 +412,9 @@ const STYLE = `
   .sheet .sheet-body .wide { grid-column: auto; } /* one column in pop-ups */
   .sheet-body .note { margin: 4px 2px 0; font-size: 12px; color: var(--rp-muted); }
   .fix { flex: none; margin-inline-start: auto; min-height: 30px; padding: 4px 12px; border: 0; border-radius: 999px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; color: color-mix(in srgb, var(--rp-accent) 55%, var(--primary-text-color)); background: color-mix(in srgb, var(--rp-accent) 22%, transparent); transition: background .2s, box-shadow .2s; }
-  .fix:not(:disabled):hover { background: color-mix(in srgb, var(--rp-accent) 32%, transparent); box-shadow: var(--rp-glow); }
+  .fix:not(:disabled):hover { background: color-mix(in srgb, var(--rp-accent) 32%, transparent); }
   .fix.armed { color: var(--text-primary-color, #fff); background: var(--rp-accent); }
   .fix:disabled { opacity: .6; cursor: default; }
-  .tile .fix + .dot { margin-inline-start: 0; }
   .sheet-body .gh { display: flex; align-items: center; gap: 8px; margin: 10px 2px 2px; }
   .sheet-body .gh h3 { margin: 0; }
   .sheet-body .msg { margin: 2px; font-size: 12px; color: var(--rp-muted); }
@@ -425,8 +424,7 @@ const STYLE = `
   .sched .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
   .days button, .chips button { min-height: 36px; padding: 0 4px; border: var(--rp-bw) solid var(--rp-line); border-radius: max(4px, calc(var(--rp-r) - 4px)); background: var(--rp-fill); color: var(--rp-text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .2s, box-shadow .2s; }
-  .days button[aria-pressed=true], .chips button[aria-pressed=true] { background: var(--rp-accent); border-color: var(--rp-accent); color: var(--text-primary-color, #fff); }
-  .days button:hover, .chips button:hover, .toggle:hover { box-shadow: var(--rp-glow); }
+  .days button[aria-pressed=true], .chips button[aria-pressed=true], .choice button[aria-pressed=true] { background: var(--pick-bg); color: var(--pick-fg); box-shadow: var(--pick-ring); font-weight: 600; border-color: transparent; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; } .chips button { padding: 0 12px; min-height: 30px; font-size: 12px; }
   .sched input[type=time] { min-height: 38px; padding: 0 12px; border: var(--rp-bw) solid var(--rp-line); border-radius: max(4px, calc(var(--rp-r) - 4px)); background: var(--rp-fill); color: var(--rp-text); font: inherit; font-size: 16px; font-weight: 600; color-scheme: light dark; }
   .toggle { width: 46px; height: 26px; flex: none; position: relative; border: 0; border-radius: 999px; background: var(--rp-fill); outline: var(--rp-bw) solid var(--rp-line); cursor: pointer; transition: background .2s, box-shadow .2s; }
@@ -434,41 +432,33 @@ const STYLE = `
   .toggle[aria-pressed=true] { background: var(--rp-accent); outline-color: var(--rp-accent); }
   .toggle[aria-pressed=true]::after { inset-inline-start: 23px; background: var(--text-primary-color, #fff); }
   .save { min-height: 40px; border: 0; border-radius: 999px; background: var(--rp-accent); color: var(--text-primary-color, #fff); font: inherit; font-weight: 700; cursor: pointer; transition: box-shadow .2s; }
-  .save:not(:disabled):hover { box-shadow: var(--rp-glow); }
   .save:disabled { opacity: .5; cursor: default; }
   .sched.off .days, .sched.off .chips, .sched.off input { opacity: .45; pointer-events: none; }
   /* Schedule pop-up, like the vacuum card's settings: one row per setting, the value on the side, a list to pick from. */
   .setrow { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 44px; padding: 10px 2px; border-bottom: var(--rp-bw) solid var(--rp-line); font-size: 14px; }
   .setrow > span { flex: 1; min-width: 0; }
   .setrow small { display: block; font-size: 12px; color: var(--rp-muted); margin-top: 2px; }
-  .setval { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 132px; max-width: 58%; min-height: 40px; padding: 6px 10px; border: var(--rp-bw) solid var(--rp-line); border-radius: max(4px, calc(var(--rp-r) - 4px)); background: var(--rp-fill); color: var(--rp-text); font: inherit; font-size: 13px; text-align: start; cursor: pointer; transition: box-shadow .2s; }
-  .setval span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .setval ha-icon { --mdc-icon-size: 16px; flex: none; color: var(--rp-muted); }
-  .setval:hover, .choice button:hover { box-shadow: var(--rp-glow); }
   .setrow input[type=time] { min-width: 132px; min-height: 40px; padding: 6px 10px; border: var(--rp-bw) solid var(--rp-line); border-radius: max(4px, calc(var(--rp-r) - 4px)); background: var(--rp-fill); color: var(--rp-text); font: inherit; font-size: 15px; font-weight: 600; color-scheme: light dark; box-sizing: border-box; }
   .setrow.off { opacity: .45; pointer-events: none; }
   .setrow.col { flex-direction: column; align-items: stretch; gap: 10px; }
   .setrow .days { width: 100%; }
   .choice { display: grid; gap: 8px; }
   .choice button { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 10px 12px; border: var(--rp-bw) solid var(--rp-line); border-radius: max(4px, calc(var(--rp-r) - 4px)); background: var(--rp-fill); color: var(--rp-text); font: inherit; font-size: 14px; text-align: start; cursor: pointer; transition: box-shadow .2s; }
-  .choice button[aria-pressed=true] { border-color: var(--rp-accent); color: color-mix(in srgb, var(--rp-accent) 55%, var(--primary-text-color)); }
   .choice button ha-icon { --mdc-icon-size: 20px; }
   .choice h3 { margin: 6px 2px 0; }
   .sheet-body .save { width: 100%; margin-top: 6px; }
-  .tile .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; margin-inline-start: auto; background: var(--rp-ok); }
-  .tile.warn .dot { background: var(--rp-warn); } .tile.danger .dot { background: var(--rp-danger); }
   @media (max-width: 520px) { .sheet header { padding: 8px 12px 4px; } .sheet-body { padding: 4px 12px 12px; } }
   /* Header: Raspberry Pi logo tile, the board name and the OS under it, like the author's other cards. */
   .head { display: flex; align-items: center; gap: 12px; padding: 16px 18px 0; min-width: 0; }
-  .head .badge { flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--rp-accent); box-shadow: 0 2px 10px color-mix(in srgb, var(--rp-accent) 45%, transparent); }
+  .head .badge { flex: none; width: 40px; height: 40px; border-radius: var(--card-badge-radius, 10px); display: grid; place-items: center; background: var(--rp-accent); box-shadow: 0 2px 10px color-mix(in srgb, var(--rp-accent) 45%, transparent); }
   .head .badge ha-icon { color: #fff; --mdc-icon-size: 26px; }
   .head .badge img { display: block; width: 82%; height: 82%; object-fit: contain; }
   .head .badge.logo { background: #fff; box-shadow: none; }
   .head .badge img[hidden], .head .badge ha-icon[hidden] { display: none; }
   .head .ttl { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .head .ttl b, .head .ttl small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .head .title { font-size: 1.1rem; font-weight: 500; }
-  .head small { font-size: .85rem; color: var(--rp-muted); }
+  .head .title { font-size: var(--card-title-size, 1.1rem); font-weight: var(--card-title-weight, 500); }
+  .head small { font-size: var(--card-sub-size, .85rem); color: var(--rp-muted); }
   .head .pill { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--rp-ok); background: color-mix(in srgb, var(--rp-ok) 14%, transparent); cursor: pointer; }
   .head .pill ha-icon { --mdc-icon-size: 16px; }
   /* Parts of the line under the name open their entity. */
@@ -501,8 +491,7 @@ const STYLE = `
   .tabs { flex: none; display: grid; grid-template-columns: repeat(var(--n, 4), auto); justify-content: stretch; gap: 4px; padding: 4px; border-radius: var(--rp-r); background: var(--rp-fill); }
   .tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 6px; min-width: 0; white-space: nowrap; border: 0; border-radius: max(4px, calc(var(--rp-r) - 4px)); color: var(--rp-muted); background: transparent; font: inherit; font-size: 14px; cursor: pointer; }
   .tabs button ha-icon { --mdc-icon-size: 18px; }
-  .tabs button.active { color: var(--rp-text); font-weight: 700; background: var(--ha-card-background, var(--card-background-color, #fff)); box-shadow: 0 1px 4px rgba(0,0,0,.18); }
-  .tabs button.active ha-icon { color: var(--rp-accent); }
+  .tabs button.active { background: var(--pick-bg); color: var(--pick-fg); box-shadow: var(--pick-ring); font-weight: 600; }
   /* Narrow cards: only the open tab keeps its label. */
   /* Narrow card: every tab keeps its name, under its icon and a little smaller, so all of them fit. */
   @container (max-width: 440px) { .tabs { grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); } .tabs button { flex-direction: column; gap: 2px; padding: 6px 2px; font-size: 11px; } .tabs button .lbl { max-width: 100%; overflow: hidden; text-overflow: ellipsis; } .tabs button.active { grid-column: span 1; } }
@@ -530,15 +519,17 @@ const STYLE = `
   .tile.link { cursor: pointer; }
   /* Hover, as on the author's other cards: a shadow with a thin accent ring before the tap, on everything you can tap. */
   .tile, .act, .tabs button, .head .pill { transition: box-shadow .2s ease, background .2s ease, filter .2s ease; }
-  .tile.link:hover, .act:not(:disabled):hover, .head .pill:hover { box-shadow: var(--rp-glow); }
-  .tabs button:not(.active):hover { background: color-mix(in srgb, var(--rp-accent) 14%, transparent); }
+  .head .pill:hover { box-shadow: var(--card-hover); }
   /* One hover for everything you can tap: the same shadow and thin accent ring as on the author's other cards. */
-  .back, .fix, .save, .days button, .chips button, .toggle, .setval, .choice button, input[type=time] { transition: box-shadow .2s ease, background .2s ease; }
-  input[type=time]:hover { box-shadow: var(--rp-glow); }
+  .back, .fix, .save, .days button, .chips button, .toggle, .choice button, input[type=time] { transition: box-shadow .2s ease, background .2s ease; }
+  input[type=time]:hover { box-shadow: var(--card-hover); }
   .tile.wide { grid-column: span 2; }
   .tile ha-icon { flex: none; color: var(--rp-accent); --mdc-icon-size: 20px; }
-  .tile.warn ha-icon, .tile.warn .v { color: var(--rp-warn); }
-  .tile.danger ha-icon, .tile.danger .v { color: var(--rp-danger); }
+  /* Alerts look the same in every card: the whole tile gets a light tint of the alert colour and the value takes that colour. */
+  .tile.warn .v { color: var(--rp-warn); }
+  .tile.danger .v { color: var(--rp-danger); }
+  .tile.tile.warn { background-image: linear-gradient(color-mix(in srgb,var(--rp-warn) 16%,transparent),color-mix(in srgb,var(--rp-warn) 16%,transparent)); }
+  .tile.tile.danger { background-image: linear-gradient(color-mix(in srgb,var(--rp-danger) 16%,transparent),color-mix(in srgb,var(--rp-danger) 16%,transparent)); }
   .tile.ok .v { color: var(--rp-ok); }
   .tile div { display: flex; flex-direction: column; min-width: 0; }
   .tile .k { font-size: 13px; line-height: 1.3; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -552,6 +543,11 @@ const STYLE = `
 // Gauge geometry: a 270° arc open at the bottom.
 const R = 40, CIRC = 2 * Math.PI * R, ARC = CIRC * 0.75;
 const gaugeSvg = () => `<svg viewBox="0 0 100 92"><circle class="track" cx="50" cy="50" r="${R}" stroke-dasharray="${ARC} ${CIRC}" transform="rotate(135 50 50)"/><circle class="arc" cx="50" cy="50" r="${R}" stroke-dasharray="${ARC} ${CIRC}" stroke-dashoffset="${ARC}" transform="rotate(135 50 50)"/><text class="val" x="50" y="48">—</text><text class="unit" x="50" y="66">%</text></svg>`;
+
+// A pop-up: sits on the card, a Back button (data-close, or the given attribute to go one step back), title and body.
+const sheet = (title, back, body) => `<div class="sheet-layer" role="presentation"><button type="button" class="sheet-backdrop" data-close="1" aria-label="Close"></button>
+      <section class="sheet" role="dialog" aria-label="${esc(title)}"><header><button type="button" class="back" ${back}><ha-icon icon="mdi:chevron-left"></ha-icon><span>Back</span></button><h2>${esc(title)}</h2></header>
+      <div class="sheet-body">${body}</div></section></div>`;
 
 class RaspberryPiCard extends HTMLElement {
   static getConfigElement() { return document.createElement('raspberry-pi-card-editor'); }
@@ -738,9 +734,6 @@ class RaspberryPiCard extends HTMLElement {
   _scheduleHtml() {
     if (!this._draft) { const x = cleanupSchedules(this._c)[0] ?? { days: ['sun'], time: '03:30', enabled: false }; this._draft = { on: this._c.weekly_cleanup !== false && x.enabled, days: [...x.days], time: x.time }; }
     const d = this._draft, msg = this._fixMsg ? `<p class="msg">${esc(this._fixMsg)}</p>` : '';
-    const sheet = (title, back, body) => `<div class="sheet-layer" role="presentation"><button type="button" class="sheet-backdrop" data-close="1" aria-label="Close"></button>
-      <section class="sheet" role="dialog" aria-label="${esc(title)}"><header><button type="button" class="back" ${back}><ha-icon icon="mdi:chevron-left"></ha-icon><span>Back</span></button><h2>${esc(title)}</h2></header>
-      <div class="sheet-body">${body}</div></section></div>`;
     if (d.view === 'repeat') {
       // Pick the days: ready-made choices first, then single days (as many as you like).
       const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
@@ -885,9 +878,7 @@ class RaspberryPiCard extends HTMLElement {
     const body = (this._fixMsg ? `<p class="msg">${esc(this._fixMsg)}</p>` : '') +
       `<div class="tile"><ha-icon icon="mdi:memory"></ha-icon><div><span class="v">${used !== undefined && avail !== undefined ? `${bytesText(used)} / ${bytesText(used + avail)}` : '—'}${pct !== undefined ? ` · ${Math.round(pct)}%` : ''}</span><span class="k">Home Assistant ${esc(mb(this._sys?.core))} · Supervisor ${esc(mb(this._sys?.sup))}</span></div></div>` +
       free + (apps === null ? '<p class="note">Apps can be listed and stopped on Home Assistant OS and Supervised installs only.</p>' : apps === undefined ? '<p class="note">Reading the apps…</p>' : apps.length ? `<h3>Running apps (${apps.length} of ${this._appCount ?? apps.length} installed), most memory first</h3>${apps.map(row).join('')}<p class="note">Free up RAM looks at every app on the system each time and stops the ones nothing depends on: apps set to start by hand, and tools you open in their own page (no network port, nothing they provide to Home Assistant), like File editor or Terminal. Services keep running; Stop on a row stops just that app.</p>` : '<p class="note">No apps are running.</p>');
-    return `<div class="sheet-layer" role="presentation"><button type="button" class="sheet-backdrop" data-close="1" aria-label="Close"></button>
-      <section class="sheet" role="dialog" aria-label="RAM"><header><button type="button" class="back" data-close="1"><ha-icon icon="mdi:chevron-left"></ha-icon><span>Back</span></button><h2>RAM</h2></header>
-      <div class="sheet-body">${body}</div></section></div>`;
+    return sheet('RAM', 'data-close="1"', body);
   }
 
   /** Software pop-up: the system versions (Home Assistant, OS, Supervisor, board firmware), every update that is
@@ -912,9 +903,7 @@ class RaspberryPiCard extends HTMLElement {
       (sys.length ? `<h3>System</h3>${sys.map(row).join('')}` : '') + kernel +
       (others.length ? `<h3>Apps, integrations and devices (${others.length})</h3>${others.map(row).join('')}` : '<p class="note">Apps, integrations and devices: nothing to update.</p>') +
       (admin && all.some((id) => st(id)?.state === 'on') ? '<p class="note">Install takes a backup first where the update offers one. Updating Home Assistant or the OS restarts it.</p>' : '');
-    return `<div class="sheet-layer" role="presentation"><button type="button" class="sheet-backdrop" data-close="1" aria-label="Close"></button>
-      <section class="sheet" role="dialog" aria-label="Software"><header><button type="button" class="back" data-close="1"><ha-icon icon="mdi:chevron-left"></ha-icon><span>Back</span></button><h2>Software</h2></header>
-      <div class="sheet-body">${body}</div></section></div>`;
+    return sheet('Software', 'data-close="1"', body);
   }
 
   /** Check for updates (the Supervisor's own check plus every update entity), or Install: first tap arms, a second tap within 4 s installs. */
@@ -956,9 +945,7 @@ class RaspberryPiCard extends HTMLElement {
     const bad = checks.filter((x) => x.level !== 'ok');
     const body = (this._fixMsg ? `<p class="msg">${esc(this._fixMsg)}</p>` : '') + (bad.length ? `<h3>Raspberry Pi</h3>${bad.map(row).join('')}` : '') +
       (probs === undefined ? '<p class="note">Checking the system…</p>' : Object.entries(groups).map(([g, xs]) => `<div class="gh"><h3>${esc(g)} (${xs.length})</h3>${btn(xs[0].groupFix)}</div>${xs.map(row).join('')}`).join('') || (bad.length ? '' : '<p class="note">Everything is OK, nothing needs fixing.</p>'));
-    return `<div class="sheet-layer" role="presentation"><button type="button" class="sheet-backdrop" data-close="1" aria-label="Close"></button>
-      <section class="sheet" role="dialog" aria-label="Health alerts"><header><button type="button" class="back" data-close="1"><ha-icon icon="mdi:chevron-left"></ha-icon><span>Back</span></button><h2>Health alerts</h2></header>
-      <div class="sheet-body">${body}</div></section></div>`;
+    return sheet('Health alerts', 'data-close="1"', body);
   }
 
   _s(id) { return id ? this._hass?.states[id] : undefined; }
@@ -1465,14 +1452,20 @@ console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background
   const TAG = 'raspberry-pi-card';
   // Hover: anything you can tap gets a soft shadow and a ring in the card's own accent; tabs too.
   const CSS = `
+    /* The shared design rules of these cards (one template for all of them):
+       hover: --card-hover (a glow in the card's colour, a ring and a light fill); keyboard focus: the same ring;
+       selected (a chosen tab, mode, option or day): --pick-bg / --pick-fg / --pick-ring, a light tint and ring in the card's colour;
+       header: the logo 40px with --card-badge-radius corners, the title --card-title-size / --card-title-weight, the line under it --card-sub-size. */
     /* The logo in the header opens the device's page in Settings. */
     :is(.head, header) .badge { cursor: pointer; transition: box-shadow .2s ease; }
-    :is(.head, header) .badge:hover { box-shadow: var(--card-glow); }
+    :is(.head, header) .badge:hover { box-shadow: var(--card-hover); }
     /* An icon keeps its place while it loads, so the text beside it never gets narrower afterwards. */
     ha-icon:not([hidden]) { min-width: var(--mdc-icon-size, 24px); min-height: var(--mdc-icon-size, 24px); }
-    :host { --card-glow: 0 6px 18px rgba(0,0,0,.35), 0 0 0 1px color-mix(in srgb, var(--rp-accent) 45%, transparent); }
-    :where(button, [role="button"], [role="tab"], select, a[href], .tile.link, .act) { transition: box-shadow .2s ease, background-color .2s ease, border-color .2s ease; }
-    :where(button, [role="button"], [role="tab"], select, a[href], .tile.link, .act):not(:disabled):not([disabled]):hover { box-shadow: var(--card-glow); }
+    :host { --card-glow: 0 4px 14px color-mix(in srgb, var(--rp-accent) 30%, transparent), 0 0 0 1px color-mix(in srgb, var(--rp-accent) 45%, transparent); --card-hover: var(--card-glow), inset 0 0 0 999px color-mix(in srgb, var(--primary-text-color) 6%, transparent); --pick-bg: color-mix(in srgb, var(--rp-accent) 20%, transparent); --pick-fg: color-mix(in srgb, var(--rp-accent) 65%, var(--primary-text-color)); --pick-ring: inset 0 0 0 1px color-mix(in srgb, var(--rp-accent) 45%, transparent); --card-title-size: 1.1rem; --card-title-weight: 500; --card-sub-size: .85rem; --card-badge-radius: 10px; }
+    :where(button, [role="button"], [role="tab"], select, a[href], .tile.link, .act) { -webkit-tap-highlight-color: transparent; transition: box-shadow .2s ease, background-color .2s ease, border-color .2s ease; }
+    :where(button, [role="button"], [role="tab"], select, a[href], .tile.link, .act):not(:disabled):not([disabled]):hover { box-shadow: var(--card-hover); }
+    /* Keyboard focus: the same ring on every card. */
+    :where(button, [role="button"], [role="tab"], select, input, summary, a[href]):focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
   `;
   let sheet;
   const style = () => {

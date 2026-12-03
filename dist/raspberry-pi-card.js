@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.22.19';
+const CARD_VERSION = '1.22.20';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -510,7 +510,7 @@ const STYLE = `
   .act.running ha-icon, .act.running small { color: var(--text-primary-color, #fff); }
   .act:disabled { cursor: default; opacity: .55; }
   @keyframes rp-spin { to { transform: rotate(360deg); } }
-  .rows { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: min-content; align-content: start; gap: 8px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding: 10px 6px 12px; margin: -10px -6px -12px; } /* room for the hover glow, which a scrolling box would cut */
+  .rows { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: min-content; align-content: start; gap: 8px; overflow-y: auto; overscroll-behavior: auto; scrollbar-width: none; padding: 10px 6px 12px; margin: -10px -6px -12px; } /* room for the hover glow, which a scrolling box would cut */
   .rows::-webkit-scrollbar { display: none; }
   /* Only a tab with more lines than fit scrolls, inside the card; a fade shows there's more below. */
   .rows.more { -webkit-mask-image: linear-gradient(#000 calc(100% - 28px), transparent); mask-image: linear-gradient(#000 calc(100% - 28px), transparent); }

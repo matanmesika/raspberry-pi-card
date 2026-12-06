@@ -1,13 +1,38 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.22.21';
+const CARD_VERSION = '1.22.22';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
 const RP_LOGO = 'data:image/png;base64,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';
 
 const esc = (text) => String(text ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+// Update content in place instead of replacing it: a node whose tag is unchanged is kept and only
+// its changed attributes and text are written. Replacing a scrolled list (innerHTML) on every new
+// value stopped a scroll in progress and could throw it back to the top.
+function morphInto(el, html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const ours = (parent) => [...parent.childNodes].filter((n) => n.localName !== 'card-mod');
+  const isField = (n) => n.localName === 'input' || n.localName === 'select' || n.localName === 'textarea';
+  const sync = (have, want) => {
+    if (have.nodeType !== want.nodeType || have.localName !== want.localName) { have.replaceWith(want); return; }
+    if (have.nodeType !== 1) { if (have.nodeValue !== want.nodeValue) have.nodeValue = want.nodeValue; return; }
+    if (isField(have)) { if (have.outerHTML !== want.outerHTML) have.replaceWith(want); return; }
+    for (const a of [...have.attributes]) if (!want.hasAttribute(a.name)) have.removeAttribute(a.name);
+    for (const a of [...want.attributes]) if (have.getAttribute(a.name) !== a.value) have.setAttribute(a.name, a.value);
+    children(have, want);
+  };
+  const children = (have, want) => {
+    const next = ours(want);
+    const current = ours(have);
+    next.forEach((w, i) => { if (current[i]) sync(current[i], w); else have.append(w); });
+    for (const extra of current.slice(next.length)) extra.remove();
+  };
+  children(el, tpl.content);
+}
 const num = (state) => { const n = Number(state?.state); return state && Number.isFinite(n) ? n : undefined; };
 const round = (n, d = 1) => (n === undefined ? undefined : Number(n.toFixed(d)));
 
@@ -1245,8 +1270,8 @@ class RaspberryPiCard extends HTMLElement {
     const rows = root.querySelector('.rows');
     if (rows.dataset.html !== html) {
       const sameTab = rows.dataset.section === this._section;
-      rows.dataset.html = html; rows.dataset.section = this._section; rows.innerHTML = html;
-      if (!sameTab) rows.scrollTop = 0;
+      rows.dataset.html = html; rows.dataset.section = this._section;
+      if (sameTab) morphInto(rows, html); else { rows.innerHTML = html; rows.scrollTop = 0; }
       rows.classList.toggle('more', rows.scrollHeight > rows.clientHeight + 2);
       rows.classList.toggle('end', rows.scrollTop + rows.clientHeight >= rows.scrollHeight - 4);
     }
@@ -1255,11 +1280,17 @@ class RaspberryPiCard extends HTMLElement {
     if (this._sheet === 'ram') this._loadApps();
     const host = root.querySelector('.sheet-host'), sheet = this._sheetHtml();
     if (host.dataset.html !== sheet) {
-      const top = host.querySelector('.sheet-body')?.scrollTop;
       const wasOpen = !!host.dataset.html;
-      host.dataset.html = sheet; host.innerHTML = sheet;
-      if (wasOpen) host.querySelector('.sheet')?.style.setProperty('animation', 'none'); // animate only when it opens
-      if (top) { const b = host.querySelector('.sheet-body'); if (b) b.scrollTop = top; }
+      const same = wasOpen && host.dataset.sheet === this._sheet;
+      host.dataset.html = sheet; host.dataset.sheet = this._sheet || '';
+      // The same pop-up with new values is updated in place, so a scroll in progress carries on.
+      if (same) morphInto(host, sheet);
+      else {
+        const top = host.querySelector('.sheet-body')?.scrollTop;
+        host.innerHTML = sheet;
+        if (wasOpen) host.querySelector('.sheet')?.style.setProperty('animation', 'none'); // animate only when it opens
+        if (top && wasOpen && host.dataset.sheet) { const b = host.querySelector('.sheet-body'); if (b) b.scrollTop = top; }
+      }
     }
   }
 }
@@ -1347,10 +1378,13 @@ class RaspberryPiCardEditor extends HTMLElement {
       this._note.style.cssText = 'margin-top:12px;color:var(--secondary-text-color);font-size:13px';
       this.appendChild(this._note);
     }
+    // Home Assistant sends the editor a new hass on every state change; give the form a new schema or data only when
+    // it really changed, so the form isn't rebuilt (and a field being typed in doesn't lose focus) several times a second.
+    const setIf = (key, value) => { const json = JSON.stringify(value); if (this._form[`__${key}`] !== json) { this._form[`__${key}`] = json; this._form[key] = value; } };
     this._form.hass = this._hass;
-    this._form.data = this._config.maintenance ? { alerts: true, weekly_cleanup: true, cleanup: defaultCleanup(this._hass), keep_backups: 3, camera_clip_hours: 24, ...this._config } : this._config; // both parts start on
+    setIf('data', this._config.maintenance ? { alerts: true, weekly_cleanup: true, cleanup: defaultCleanup(this._hass), keep_backups: 3, camera_clip_hours: 24, ...this._config } : this._config); // both parts start on
     const opts = cleanupOptions(this._hass);
-    this._form.schema = JSON.parse(JSON.stringify(RP_SCHEMA.filter((x) => !x.maintenance || this._config.maintenance)).replace('"CLEANUP_OPTIONS"', JSON.stringify(opts)));
+    setIf('schema', JSON.parse(JSON.stringify(RP_SCHEMA.filter((x) => !x.maintenance || this._config.maintenance)).replace('"CLEANUP_OPTIONS"', JSON.stringify(opts))));
     this._renderExtras();
     if (!this._busy) this._note.textContent = this._config.maintenance ? 'Maintenance is set up: one script (System - Clean Up, Free up RAM included) and one automation (System - Raspberry Pi, the alerts and the scheduled cleanup). Changes here update them by themselves.' : '';
   }

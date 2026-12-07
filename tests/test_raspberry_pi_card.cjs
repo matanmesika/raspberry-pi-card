@@ -90,3 +90,92 @@ test('Free up RAM picks the apps nothing depends on, from what the system report
   assert.equal(spareApp({ boot: 'auto', ingress: true, network: {}, watchdog: true }), false, 'kept up by a watchdog');
   assert.equal(spareApp(undefined), false);
 });
+
+// ---------- 1.23.0: one setup for the system events (Tuya Local, leftover files, the Delete button) ----------
+const full = (extra = {}) => ({
+  ...hass,
+  entities: { ...hass.entities, 'update.tuya_local_update': { entity_id: 'update.tuya_local_update', platform: 'marketplace' }, ...(extra.entities ?? {}) },
+  services: { ...hass.services, shell_command: { camera_clips_cleanup: {}, tuya_local_custom_sync: {}, leftover_scan: {}, leftover_clean: {} }, notify: extra.notify ?? {} },
+});
+const base = { cleanup_script: 'script.raspberry_pi_cleanup', cleanup: ['database', 'tuya_restore', 'file_leftovers'] };
+const ids = (p) => JSON.parse(JSON.stringify(p.triggers.map((t) => t.id)));
+
+test('events: Tuya Local after a start and after its update, leftovers after a removal, the Delete button when asking', () => {
+  const p = get('healthParts')(base, 'events', full());
+  assert.deepEqual(ids(p), ['rpi_ev_tuya_start', 'rpi_ev_tuya_update', 'rpi_ev_removed', 'rpi_ev_files_delete']);
+  assert.equal(p.triggers[1].entity_id, 'update.tuya_local_update');
+  assert.equal(p.triggers[3].event_data.action, 'RPI_DELETE_LEFTOVERS');
+  const removed = p.branch.sequence[0].choose.find((x) => x.conditions[0].id === 'rpi_ev_removed');
+  assert.equal(removed.sequence[0].target.entity_id, 'script.raspberry_pi_leftover_wait', 'a removal (re)starts the wait script');
+});
+
+test('events: the update entity is found whatever it is called (HACS or the Marketplace), and is optional', () => {
+  const h = full(); delete h.entities['update.tuya_local_update'];
+  h.entities['update.tuya_local_hacs'] = { entity_id: 'update.tuya_local_hacs', platform: 'hacs' };
+  assert.equal(get('healthParts')(base, 'events', h).triggers[1].entity_id, 'update.tuya_local_hacs');
+  delete h.entities['update.tuya_local_hacs'];
+  assert.deepEqual(ids(get('healthParts')(base, 'events', h)), ['rpi_ev_tuya_start', 'rpi_ev_removed', 'rpi_ev_files_delete']);
+});
+
+test('events: nothing for options that are not ticked or commands this system does not have', () => {
+  assert.deepEqual(ids(get('healthParts')({ ...base, cleanup: ['database'] }, 'events', full())), []);
+  assert.deepEqual(ids(get('healthParts')(base, 'events', hass)), [], 'no shell commands loaded');
+  assert.deepEqual(ids(get('healthParts')({ ...base, leftover_files: 'auto' }, 'events', full())), ['rpi_ev_tuya_start', 'rpi_ev_tuya_update', 'rpi_ev_removed'], 'auto: no Delete button');
+});
+
+test('the three parts replace only themselves in the automation', () => {
+  const c = { ...get('detectSensors')(hass), ...base, cleanup_schedules: [{ days: ['fri'], time: '03:30', enabled: true }] };
+  const merge = get('mergeParts'), hp = get('healthParts'), h = full();
+  let a = { alias: 'x', triggers: [{ trigger: 'state', entity_id: 'light.mine', id: 'mine' }], actions: [] };
+  for (const k of ['alerts', 'cleanup', 'events']) a = merge(a, hp(c, k, h), k);
+  const all = ids(a);
+  a = merge(a, hp(c, 'events', h), 'events'); // again: no doubles
+  assert.deepEqual(ids(a), all);
+  a = merge(a, { triggers: [] }, 'events');
+  assert.ok(ids(a).includes('mine') && ids(a).includes('rpi_power_low') && ids(a).includes('rpi_weekly_cleanup'));
+  assert.ok(!ids(a).some((x) => x.startsWith('rpi_ev_')));
+  assert.equal(a.actions[0].choose.length, 2);
+});
+
+const text = (o) => JSON.stringify(o);
+const weeklyFiles = (s) => s.sequence.find((x) => /^Removed apps/.test(x.alias ?? ''));
+
+test('leftover files, ask (the default): the scheduled cleanup scans and asks, deleting only on the Delete button', () => {
+  const s = get('cleanupScript')(base, full({ notify: { mobile_app_pixel: {} } }));
+  assert.ok(!text(weeklyFiles(s)).includes('shell_command.leftover_clean'), 'the scheduled run never deletes');
+  assert.ok(!text(weeklyFiles(s)).includes('"stop"'), 'a failed scan does not stop the rest of the cleanup');
+  const del = s.sequence.find((x) => /Delete the leftover files only/.test(x.alias ?? ''));
+  assert.ok(text(del).includes('shell_command.leftover_clean'));
+  for (const o of ['tuya', 'files_scan', 'files_clean']) assert.ok(text(s.sequence.slice(0, 4)).includes(`== '${o}'`), o);
+});
+
+test('leftover files, auto: the scheduled cleanup deletes by itself', () => {
+  const s = get('cleanupScript')({ ...base, leftover_files: 'auto' }, full());
+  assert.ok(text(weeklyFiles(s)).includes('shell_command.leftover_clean'));
+});
+
+test('the Delete button goes to a phone that can show it; anyone else is sent to the card', () => {
+  const withPhone = text(get('cleanupScript')({ ...base, notify: 'notify.pixel' }, full({ notify: { mobile_app_pixel: {} } })));
+  assert.ok(withPhone.includes('notify.mobile_app_pixel') && withPhone.includes('RPI_DELETE_LEFTOVERS'));
+  const otherNotify = text(get('cleanupScript')({ ...base, notify: 'notify.telegram' }, full()));
+  assert.ok(!otherNotify.includes('RPI_DELETE_LEFTOVERS') && otherNotify.includes('Delete all'));
+  const none = text(get('cleanupScript')(base, full()));
+  assert.ok(none.includes('persistent_notification.create') && none.includes('Delete all'));
+  // A phone renamed in Home Assistant: found through its device name.
+  const h = full({ notify: { mobile_app_matans_iphone: {} }, entities: { 'notify.phone': { entity_id: 'notify.phone', platform: 'mobile_app', device_id: 'd1' } } });
+  h.devices = { d1: { name: "Matan's iPhone" } };
+  assert.equal(get('actionNotify')({ notify: 'notify.phone' }, h), 'mobile_app_matans_iphone');
+});
+
+test('nothing ticked still writes a script that says so', () => {
+  const s = get('cleanupScript')({ cleanup: [] }, full());
+  assert.equal(s.sequence.at(-1).alias, 'Nothing chosen');
+});
+
+test('Tuya Local: every config the devices use by default, only your folder when chosen', () => {
+  const step = (c) => get('cleanupScript')({ ...base, ...c }, full()).sequence.find((x) => /Tuya Local only/.test(x.alias ?? '')).then[1];
+  assert.equal(step({}).data.scope, '');
+  assert.equal(step({ tuya_restore_scope: 'folder' }).data.scope, '--folder-only');
+  assert.match(get('HELPERS')[0].commands.tuya_local_custom_sync, /\{\{ scope \| default\(''\) \}\}/);
+  for (const k of ['tuya', 'leftover']) assert.ok(get('HELPER_FILES')[k].includes(get('HELPER_MARK')), `${k}: marked, so the card can bring it up to date`);
+});

@@ -155,7 +155,8 @@ test('leftover files, auto: the scheduled cleanup deletes by itself', () => {
 });
 
 test('the Delete button goes to a phone that can show it; anyone else is sent to the card', () => {
-  const withPhone = text(get('cleanupScript')({ ...base, notify: 'notify.pixel' }, full({ notify: { mobile_app_pixel: {} } })));
+  const ph = full({ notify: { mobile_app_pixel: {} } }); ph.states = { ...ph.states, 'notify.pixel': { state: 'x', attributes: {} } };
+  const withPhone = text(get('cleanupScript')({ ...base, notify: 'notify.pixel' }, ph));
   assert.ok(withPhone.includes('notify.mobile_app_pixel') && withPhone.includes('RPI_DELETE_LEFTOVERS'));
   const otherNotify = text(get('cleanupScript')({ ...base, notify: 'notify.telegram' }, full()));
   assert.ok(!otherNotify.includes('RPI_DELETE_LEFTOVERS') && otherNotify.includes('Delete all'));
@@ -163,7 +164,7 @@ test('the Delete button goes to a phone that can show it; anyone else is sent to
   assert.ok(none.includes('persistent_notification.create') && none.includes('Delete all'));
   // A phone renamed in Home Assistant: found through its device name.
   const h = full({ notify: { mobile_app_matans_iphone: {} }, entities: { 'notify.phone': { entity_id: 'notify.phone', platform: 'mobile_app', device_id: 'd1' } } });
-  h.devices = { d1: { name: "Matan's iPhone" } };
+  h.devices = { d1: { name: "Matan's iPhone" } }; h.states = { ...h.states, 'notify.phone': { state: 'x', attributes: {} } };
   assert.equal(get('actionNotify')({ notify: 'notify.phone' }, h), 'mobile_app_matans_iphone');
 });
 
@@ -180,12 +181,29 @@ test('Tuya Local: every config the devices use by default, only your folder when
   for (const k of ['tuya', 'leftover']) assert.ok(get('HELPER_FILES')[k].includes(get('HELPER_MARK')), `${k}: marked, so the card can bring it up to date`);
 });
 
-test('the automation is named for what it does, in the "Area - A & B & C" style, and keeps a name you chose', () => {
+test('the automation is named after the board (or the card name) and what it does, "Name - A & B & C", and keeps a name you chose', () => {
   const name = get('ownAlias'), mine = get('cardAlias');
-  assert.equal(name({}, { alerts: true, cleanup: true, events: true }), 'System - Maintenance & Monitor & Notifications');
-  assert.equal(name({}, { alerts: true }), 'System - Monitor & Notifications');
-  assert.equal(name({}, { events: true }), 'System - Maintenance & Notifications');
+  assert.equal(name({ _board: 'Raspberry Pi 5' }, { alerts: true, cleanup: true, events: true }), 'Raspberry Pi 5 - Maintenance & Monitor & Notifications');
+  assert.equal(name({ _board: 'Raspberry Pi 5', name: 'Home Server' }, { alerts: true }), 'Home Server - Monitor & Notifications');
+  assert.equal(name({}, { events: true }), 'Raspberry Pi - Maintenance & Notifications');
+  assert.equal(get('cleanupScript')({ cleanup: [], _board: 'Raspberry Pi 5' }, hass).alias, 'Raspberry Pi 5 - Clean Up');
+  assert.equal(get('leftoverWaitScript')({ cleanup_script: 'script.x', _board: 'Raspberry Pi 5' }).alias, 'Raspberry Pi 5 - Leftover Check');
   for (const a of [undefined, 'System - Raspberry Pi', 'System - Maintenance, Monitor & Notifications', 'System - Maintenance & Monitor & Notifications', 'System - Monitor & Notifications']) assert.ok(mine(a), String(a));
   assert.ok(!mine('My Pi stuff'), 'a name you chose yourself is kept');
-  assert.equal(get('leftoverWaitScript')({ cleanup_script: 'script.x' }).alias, 'System - Leftover Check');
+  assert.ok(mine('Raspberry Pi 5 - Maintenance & Monitor & Notifications'));
+});
+
+test('messages go to every target chosen: phones, notify services, all phones or Home Assistant notifications', () => {
+  const h = { ...full({ notify: { mobile_app_a: {}, telegram: {} } }) };
+  h.states = { ...h.states, 'notify.a': { state: 'x', attributes: {} }, 'notify.b': { state: 'x', attributes: {} } };
+  h.entities = { ...h.entities, 'notify.a': { entity_id: 'notify.a', platform: 'mobile_app' }, 'notify.b': { entity_id: 'notify.b', platform: 'mobile_app' } };
+  const t = (n) => JSON.parse(JSON.stringify(get('targetsOf')({ notify: n }, h)));
+  assert.deepEqual(t(['notify.a', 'notify.telegram']), ['notify.a', 'notify.telegram']);
+  assert.deepEqual(t(['all_phones']), ['notify.a', 'notify.b']);
+  assert.deepEqual(t(['notify.gone']), ['persistent_notification'], 'a removed phone: Home Assistant notifications');
+  assert.deepEqual(t(undefined), ['persistent_notification']);
+  const send = JSON.stringify(get('sendTo')({ notify: ['notify.a', 'notify.telegram', 'persistent_notification'] }, h, 'T', 'M', 'x'));
+  assert.ok(send.includes('"entity_id":"notify.a"') && send.includes('"action":"notify.telegram"') && send.includes('persistent_notification.create'));
+  const alerts = get('healthParts')({ ...get('detectSensors')(hass), notify: ['notify.a', 'notify.b'] }, 'alerts', h);
+  assert.ok(JSON.stringify(alerts).includes('notify.b'), 'alerts go to all of them');
 });

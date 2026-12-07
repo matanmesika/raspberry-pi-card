@@ -9,6 +9,8 @@ Only things that nothing uses are deleted:
   - custom_components/<domain> with no config entry, no YAML config and no HACS install
   - www/community/<folder> that is not a card installed through HACS
   - empty folders under /config (outside system folders)
+  - old backup copies in /config itself (*.bak, *.bak-<date>, *.orig, *_before_*, *.old)
+    that are older than 7 days, so a fresh backup stays until you know the change works
 Reported only, never deleted:
   - integrations installed through HACS that have no config entry (uninstall them there)
   - dashboard resources whose /local/ file is missing (remove them in the dashboard resources)
@@ -20,7 +22,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import time
 import sys
 import urllib.request
 from pathlib import Path
@@ -31,6 +35,12 @@ STATE = HERE / "leftover_cleanup_last.json"
 IGNORE = HERE / "leftover_cleanup_ignore.txt"
 
 # Folders under /config that HA or its apps manage; empty ones there are expected.
+# Backup copies left next to the config (by you, an app or a card): deleted once they are this many days old.
+BACKUP_DAYS = 7
+BACKUP_NAME = re.compile(r"\.bak($|[-._])|\.orig($|\.)|_before_|\.old$", re.IGNORECASE)
+# Files Home Assistant itself keeps and rotates: never touched.
+SYSTEM_FILES = re.compile(r"^home-assistant(_v2\.db|\.log)", re.IGNORECASE)
+
 SYSTEM_DIRS = {".storage", ".cache", ".cloud", "deps", "tts", "blueprints", "custom_components", "www", "themes", "image", "backups"}
 
 
@@ -129,6 +139,14 @@ def scan() -> dict:
         dirs[:] = [d for d in dirs if not d.startswith((".", "__"))]
         if not dirs and not files and rel_parts:
             add(delete, "folder", rootp, "empty folder")
+    # Old backup copies in /config itself (files only; folders and system files are left alone).
+    now = time.time()
+    for f in sorted(p for p in CONFIG.iterdir() if p.is_file()):
+        if not BACKUP_NAME.search(f.name) or SYSTEM_FILES.match(f.name):
+            continue
+        days = (now - f.stat().st_mtime) / 86400
+        if days >= BACKUP_DAYS:
+            add(delete, "backup", f, f"old backup copy ({int(days)} days old)")
     # Empty folders inside www (outside community, which HACS manages).
     www = CONFIG / "www"
     if www.is_dir():

@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.23.0';
+const CARD_VERSION = '1.23.1';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -238,14 +238,14 @@ const mergeParts = (auto, parts, kind) => {
 
 /** The card's own automation (fresh from Home Assistant, since the hass object passed in may be older). */
 const OWN_ALIAS = 'System - Raspberry Pi';
-/** The automation's name says what it does, in the "Area - A, B & C" style: Maintenance (the cleanup and the system
+/** The automation's name says what it does, in the "Area - A & B & C" style: Maintenance (the cleanup and the system
  *  events), Monitor (the health alerts) and Notifications (whenever it sends any). */
 const ownAlias = (c, has) => {
   const parts = [has.cleanup || has.events ? 'Maintenance' : '', has.alerts ? 'Monitor' : '', 'Notifications'].filter(Boolean);
-  return `System - ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} & ${parts.at(-1)}` : parts[0]}`;
+  return `System - ${parts.join(' & ')}`;
 };
 /** Names the card gave its automation before (renamed by the card; a name you chose yourself is kept). */
-const cardAlias = (a) => !a || a === OWN_ALIAS || /^System - (Maintenance|Monitor)(, Monitor)?( & Notifications)?$|^System - (Maintenance|Monitor) & Notifications$/.test(a);
+const cardAlias = (a) => !a || a === OWN_ALIAS || /^System - (Maintenance|Monitor)((, | & )(Monitor|Notifications))*$/.test(a);
 const findOwn = async (hass) => (await hass.callWS({ type: 'get_states' })).find((st) => st.entity_id.startsWith('automation.') && st.attributes.id === SETUP_IDS.automation)?.entity_id;
 
 /** Creates the cleanup script if none is chosen, and adds the alerts and weekly cleanup to the chosen automations

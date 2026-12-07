@@ -64,17 +64,21 @@ Options for things your system doesn't have are not shown.
 | Leftover entities | Finds entities their integration no longer provides and tells you; the Clean up button disables them. Nothing is deleted. |
 | Backups | Keeps only the newest automatic backups (the number you choose). |
 | Log | Clears the system log. |
-| Tuya Local configs | Puts your own Tuya Local device configs back after a Tuya Local update removed them, and reloads only the devices that use them. |
+| Tuya Local configs | Puts device configs back after a Tuya Local update removed them, and reloads only the devices that use them. It keeps a copy of the config every set-up Tuya Local device uses, plus any configs you keep in your own folder (`tuya_local_custom`). Runs at every start, right after a Tuya Local update and in the scheduled cleanup. |
 | Camera videos | Deletes saved videos of any camera in `/media` older than the hours you choose (Frigate's own folder is left alone). |
 | Free up RAM | Stops the apps you chose (they start again at the next reboot if they are set to start on boot). |
-| Removed apps & integrations | Deletes the leftover files of apps, integrations and cards you removed, and unused app images. Anything it can't be sure about is only reported. |
+| Removed apps & integrations | Finds the leftover files of apps, integrations and cards you removed (weekly, and 15 minutes after the last of a burst of removals) and deletes them with unused app images: after you tap **Delete** (the default) or by itself. Anything it can't be sure about is only reported. |
 
 Ticking **Tuya Local configs**, **Camera videos** or **Removed apps & integrations** makes the card add what that option needs, through the **File editor** app:
 
 - the helper script, in `/config/scripts/` (from [`helpers/`](helpers), only if no file with that name is there);
 - the missing `shell_command:` lines in `configuration.yaml`, or in the file it includes for `shell_command`. A backup is saved first, the configuration is checked, and the change is undone if the check fails.
 
-Options you don't tick add nothing, and nothing that is already there is changed. Restart Home Assistant once afterwards (the editor shows the status and a Restart button).
+**Ask first or delete by themselves (`leftover_files`):** with **Ask first** the full list goes to Home Assistant notifications and the card's Health alerts (**Delete all**). If the alerts go to a phone with the Home Assistant app, the message also has a **Delete** button. Nothing is deleted until you tap one of them.
+
+**System events:** with these options ticked, the card's automation (`System - Raspberry Pi`) also reacts to the system. It puts back the Tuya Local configs at every start and right after a Tuya Local update, which it finds by itself through HACS or the Marketplace. After entities are removed, it scans for leftover files once things go quiet; the small `System - Leftover check` script it adds waits for this. It also handles the phone's **Delete** button. You don't need an automation of your own for any of this.
+
+Options you don't tick add nothing, and nothing that is already there is changed. Scripts the card added before are brought up to date when you save the card; scripts you wrote yourself are never touched. Restart Home Assistant once afterwards (the editor shows the status and a Restart button).
 
 ### Alerts
 
@@ -138,6 +142,8 @@ The sensors are found automatically from System Monitor and the Power Supply Che
 | `section` | `system` | Tab shown first: `system`, `network`, `memory` or `maintenance`. |
 | `maintenance` | `false` | Creates the cleanup script and the automation (see above). |
 | `cleanup` | `[database, leftovers]` (+ `tuya_restore` when Tuya Local is found) | Cleanup options: `database`, `leftovers`, `backups`, `system_log`, `tuya_restore`, `camera_clips`, `ram_apps`, `file_leftovers`. |
+| `leftover_files` | `ask` | With `file_leftovers`: `ask` (a Delete button on the phone, or Delete all in Health alerts) or `auto` (deleted by themselves). |
+| `tuya_restore_scope` | `in_use` | With `tuya_restore`: `in_use` (every config the Tuya Local devices use, plus your folder) or `folder` (only your folder). |
 | `keep_backups` | `3` | Automatic backups to keep (with `backups`). |
 | `camera_clip_hours` | `24` | Age in hours after which camera videos are deleted (with `camera_clips`). |
 | `ram_apps` | — | App slugs Free up RAM stops. |

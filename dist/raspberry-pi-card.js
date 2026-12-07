@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.23.1';
+const CARD_VERSION = '1.24.0';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -132,19 +132,58 @@ const LEFTOVER_ACTION = 'RPI_DELETE_LEFTOVERS';
 const leftoverMode = (c) => (c.leftover_files === 'auto' ? 'auto' : 'ask');
 /** The Tuya Local update entity (HACS or the Marketplace), whatever it is called on this system. */
 const tuyaUpdateEntity = (hass) => Object.values(hass?.entities ?? {}).find((e) => e.entity_id.startsWith('update.') && ['hacs', 'marketplace'].includes(e.platform) && /tuya_local/.test(e.entity_id))?.entity_id;
-/** The phone notify service that can show buttons (the mobile app's), for the notify entity picked in the card; undefined otherwise. */
-const actionNotify = (c, hass) => {
-  if (!c.notify) return undefined;
-  const obj = String(c.notify).split('.')[1] ?? '';
-  const ent = hass?.entities?.[c.notify];
+/* ---------- who gets the messages ---------- */
+/** "All phones": every phone of the Home Assistant app. "Home Assistant notifications": the bell in Home Assistant. */
+const ALL_PHONES = 'all_phones', HA_NOTIFICATIONS = 'persistent_notification';
+const objId = (id) => String(id ?? '').split('.')[1] ?? '';
+const phoneTargets = (hass) => {
+  const ents = Object.entries(hass?.entities ?? {}).filter(([id, e]) => id.startsWith('notify.') && e?.platform === 'mobile_app').map(([id]) => id);
+  return ents.length ? ents : Object.keys(hass?.services?.notify ?? {}).filter((x) => x.startsWith('mobile_app_')).map((x) => `notify.${x}`);
+};
+/** The phone of whoever is setting up the card, found through their person: a tracker on the same device; else a phone
+ *  with the same name as a tracker (a tracker from another integration); else the one phone named after them. */
+const myPhone = (hass) => {
+  const me = hass?.user?.id; if (!me) return undefined;
+  const person = Object.entries(hass.states ?? {}).find(([id, st]) => id.startsWith('person.') && st?.attributes?.user_id === me)?.[1];
+  const phones = Object.entries(hass.entities ?? {}).filter(([id, e]) => id.startsWith('notify.') && e?.platform === 'mobile_app');
+  const trackers = [].concat(person?.attributes?.device_trackers ?? []);
+  for (const tr of trackers) { const dev = hass.entities?.[tr]?.device_id; const n = dev && phones.find(([, e]) => e?.device_id === dev); if (n) return n[0]; }
+  for (const tr of trackers) { const n = phones.find(([id]) => objId(id) === objId(tr)); if (n) return n[0]; }
+  const first = String(person?.attributes?.friendly_name ?? hass.user?.name ?? '').trim().split(/\s+/)[0]?.toLowerCase();
+  const named = first ? phones.filter(([, e]) => String(hass.devices?.[e?.device_id]?.name_by_user || hass.devices?.[e?.device_id]?.name || '').toLowerCase().startsWith(first)) : [];
+  return named.length === 1 ? named[0][0] : undefined;
+};
+/** The targets chosen in the card (one or several), with "all phones" spelled out and removed ones left out.
+ *  Nothing left: Home Assistant notifications, so no message is lost. */
+const targetsOf = (c, hass) => {
+  const out = [];
+  for (const t of [].concat(c.notify ?? []).filter(Boolean)) (t === ALL_PHONES ? phoneTargets(hass) : [t]).forEach((x) => {
+    const ok = x === HA_NOTIFICATIONS || !hass || hass.states?.[x] || hass.services?.notify?.[objId(x)];
+    if (ok && !out.includes(x)) out.push(x);
+  });
+  return out.length ? out : [HA_NOTIFICATIONS];
+};
+/** The phone service that can show buttons (the mobile app's) for one target; undefined otherwise. */
+const actionService = (t, hass) => {
+  if (!t || t === HA_NOTIFICATIONS) return undefined;
+  const obj = objId(t);
+  const ent = hass?.entities?.[t];
   const dev = ent?.device_id && hass?.devices?.[ent.device_id];
-  const slug = (s) => String(s ?? '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const slug = (x) => String(x ?? '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
   const names = [obj.startsWith('mobile_app_') ? obj : `mobile_app_${obj}`, dev && `mobile_app_${slug(dev.name_by_user || dev.name)}`].filter(Boolean);
   return names.find((n) => hass?.services?.notify?.[n]);
 };
+/** Older setups: the first phone that can show buttons. */
+const actionNotify = (c, hass) => targetsOf(c, hass).map((t) => actionService(t, hass)).find(Boolean);
+/** One message to every target: phones and other notify entities, notify services, or Home Assistant notifications. */
+const sendTo = (c, hass, title, message, id, extra) => targetsOf(c, hass).map((t) => (t === HA_NOTIFICATIONS
+  ? { action: 'persistent_notification.create', data: { notification_id: id, title, message } }
+  : hass?.states?.[t] || !hass?.services?.notify?.[objId(t)]
+    ? { action: 'notify.send_message', target: { entity_id: t }, data: { title, message }, continue_on_error: true }
+    : { action: t, data: { title, message, ...(extra ?? {}) }, continue_on_error: true }));
 /** The script that waits for a quiet moment after entities are removed (each removal starts the wait again), then scans. */
 const leftoverWaitScript = (c) => ({
-  alias: 'System - Leftover Check', icon: 'mdi:timer-sand', mode: 'restart',
+  alias: `${labelOf(c)} - Leftover Check`, icon: 'mdi:timer-sand', mode: 'restart',
   description: 'Made by the Raspberry Pi card: after entities are removed, waits until 15 minutes pass with no more removals (each removal starts the wait again), then runs the leftover file scan. Change it in the card, not here.',
   sequence: [{ delay: { minutes: 15 } }, { action: 'script.turn_on', target: { entity_id: c.cleanup_script }, data: { variables: { only: 'files_scan' } } }],
 });
@@ -173,7 +212,7 @@ const healthParts = (c, kind, hass) => {
   const a = { ...DEFAULT_ALERTS, ...c };
   const t = Number(a.alert_temperature), d = Number(a.alert_disk), r = Number(a.alert_ram);
   const triggers = [], cases = [];
-  const say = (message) => (a.notify ? [{ action: 'notify.send_message', target: { entity_id: a.notify }, data: { title: '⚙️ System Notification', message } }] : [{ action: 'persistent_notification.create', data: { notification_id: 'raspberry_pi_health', title: '⚙️ System Notification', message } }]);
+  const say = (message) => sendTo(a, hass, '⚙️ System Notification', message, 'raspberry_pi_health');
   const on = (id, sequence) => cases.push({ conditions: [{ condition: 'trigger', id: TAG + id }], sequence });
   if (kind === 'alerts') {
     if (c.cpu_temperature) {
@@ -242,19 +281,24 @@ const OWN_ALIAS = 'System - Raspberry Pi';
  *  events), Monitor (the health alerts) and Notifications (whenever it sends any). */
 const ownAlias = (c, has) => {
   const parts = [has.cleanup || has.events ? 'Maintenance' : '', has.alerts ? 'Monitor' : '', 'Notifications'].filter(Boolean);
-  return `System - ${parts.join(' & ')}`;
+  return `${labelOf(c)} - ${parts.join(' & ')}`;
 };
+/** What the card's automation and scripts are named after: the card's name, else the board (Raspberry Pi 5). */
+const labelOf = (c) => String(c.name || c._board || 'Raspberry Pi').trim();
 /** Names the card gave its automation before (renamed by the card; a name you chose yourself is kept). */
-const cardAlias = (a) => !a || a === OWN_ALIAS || /^System - (Maintenance|Monitor)((, | & )(Monitor|Notifications))*$/.test(a);
+const cardAlias = (a) => !a || a === OWN_ALIAS || /^.+ - (Maintenance|Monitor)((, | & )(Monitor|Notifications))*$/.test(a);
 const findOwn = async (hass) => (await hass.callWS({ type: 'get_states' })).find((st) => st.entity_id.startsWith('automation.') && st.attributes.id === SETUP_IDS.automation)?.entity_id;
 
 /** Creates the cleanup script if none is chosen, and adds the alerts and weekly cleanup to the chosen automations
  *  (or to one automation of its own). Returns the card config pointing to them. */
 const setupMaintenance = async (hass, config) => {
   const c = { ...detectSensors(hass), ...config };
-  if (c.notify && !hass.states?.[c.notify]) delete c.notify; // a phone that was removed: Home Assistant notifications instead
+  // Who gets the messages: the ones chosen in the card (removed ones are skipped); none yet: the phone of whoever sets it up.
+  if (![].concat(c.notify ?? []).filter(Boolean).length) { const p = myPhone(hass); if (p) c.notify = [p]; }
   if (!Array.isArray(c.cleanup)) c.cleanup = defaultCleanup(hass);
-  const out = { ...config, cleanup: c.cleanup };
+  const out = { ...config, cleanup: c.cleanup, ...(c.notify ? { notify: c.notify } : {}) };
+  // The board's name (Raspberry Pi 5) names the automation and the scripts when the card has no name of its own.
+  c._board = (await hass.callWS({ type: 'hardware/info' }).catch(() => undefined))?.hardware?.find((x) => x.board)?.name;
   const idOf = (entityId) => hass.states[entityId]?.attributes?.id;
   // The cleanup script is the card's own, written from the options the user picked.
   await hass.callApi('POST', `config/script/config/${SETUP_IDS.script}`, cleanupScript(c, hass));
@@ -445,12 +489,13 @@ const cleanupScript = (c, hass) => {
   const ramStep = can('hassio.addon_stop') && { alias: 'Free up RAM: stop the apps passed in', repeat: { for_each: '{{ apps | default([]) }}', sequence: [{ action: 'hassio.addon_stop', data: { addon: '{{ repeat.item }}' }, continue_on_error: true }] } };
   seq.push({ alias: 'Free up RAM only', if: [{ condition: 'template', value_template: "{{ only | default('') == 'ram' }}" }],
     then: [...(ramStep ? [ramStep] : []), { stop: 'Free up RAM done' }] });
-  const say = (message) => (c.notify ? { action: 'notify.send_message', target: { entity_id: c.notify }, data: { title: '⚙️ System Notification', message } } : { action: 'persistent_notification.create', data: { notification_id: 'raspberry_pi_cleanup', title: '⚙️ System Notification', message } });
+  const say = (message) => ({ sequence: sendTo(c, hass, '⚙️ System Notification', message, 'raspberry_pi_cleanup') });
   // Leftover file messages replace each other on the phone (one tag); the Delete button shows only where the phone can show buttons.
-  const phone = actionNotify(c, hass);
-  const sayFiles = (message, ask) => (phone
-    ? { action: `notify.${phone}`, data: { title: '⚙️ System Notification', message, data: { tag: 'leftover_cleanup', ...(ask ? { actions: [{ action: LEFTOVER_ACTION, title: 'Delete', destructive: true }] } : {}) } } }
-    : say(ask ? `${message}\nDelete them in the Raspberry Pi card: Maintenance → Health alerts → Delete all.` : message));
+  const sayFiles = (message, ask) => ({ sequence: targetsOf(c, hass).flatMap((t) => {
+    const svc = actionService(t, hass);
+    if (svc) return [{ action: `notify.${svc}`, data: { title: '⚙️ System Notification', message, data: { tag: 'leftover_cleanup', ...(ask ? { actions: [{ action: LEFTOVER_ACTION, title: 'Delete', destructive: true }] } : {}) } }, continue_on_error: true }];
+    return sendTo({ notify: [t] }, hass, '⚙️ System Notification', ask ? `${message}\nDelete them in the Raspberry Pi card: Maintenance → Health alerts → Delete all.` : message, 'leftover_cleanup');
+  }) });
   const tuyaSteps = [{ alias: 'Tuya Local: put back custom device configs', action: 'shell_command.tuya_local_custom_sync', data: { scope: c.tuya_restore_scope === 'folder' ? '--folder-only' : '' }, response_variable: 'sync', continue_on_error: true },
     { variables: { r: "{% set d = {'tuya': [], 'entries': [], 'devices': [], 'errors': []} %}{% if sync is defined and sync.returncode == 0 and (sync.stdout | trim | length) > 0 %}{{ dict(d, **(sync.stdout | from_json)) }}{% else %}{{ dict(d, errors=[((sync.stderr if sync is defined else '') | default('the script failed', true))[-300:]]) }}{% endif %}" } },
     { repeat: { for_each: '{{ r.entries }}', sequence: [{ action: 'homeassistant.reload_config_entry', data: { entry_id: '{{ repeat.item }}' }, continue_on_error: true }] } },
@@ -497,7 +542,7 @@ const cleanupScript = (c, hass) => {
   }
   if (seq.length === singles) seq.push({ alias: 'Nothing chosen', stop: 'No cleanup options are chosen in the Raspberry Pi card' });
   return {
-    alias: 'System - Clean Up', icon: 'mdi:broom', mode: 'queued', max: 3, trace: { stored_traces: 20 },
+    alias: `${labelOf(c)} - Clean Up`, icon: 'mdi:broom', mode: 'queued', max: 3, trace: { stored_traces: 20 },
     description: `Made by the Raspberry Pi card from its Maintenance options (change them in the card editor, not here): ${[...want].join(', ') || 'none'}${c.cleanup_extra?.length ? `, plus ${c.cleanup_extra.join(', ')}` : ''}.${want.has('backups') ? ` Old backups: Home Assistant keeps the newest ${c.keep_backups ?? 3} automatic backups.` : ''}`,
     fields: { weekly: { name: 'Scheduled run', description: 'Set when the scheduled cleanup runs it.', selector: { boolean: {} } },
       only: { name: 'Only', description: 'ram: only Free up RAM (the card\'s RAM button). tuya: only put back the Tuya Local configs. files_scan: only scan for leftover files. files_clean: only delete the leftover files the last scan found. Empty: the full cleanup.', selector: { select: { options: ['ram', 'tuya', 'files_scan', 'files_clean'] } } },
@@ -1085,10 +1130,10 @@ class RaspberryPiCard extends HTMLElement {
     if (this._healed || !this._hass?.user?.is_admin || !this._config?.maintenance || !this._detected) return;
     this._healed = true;
     try {
-      const c = { ...this._detected, ...(this._raw ?? this._config) };
-      if (c.notify && !this._hass.states?.[c.notify]) delete c.notify;
+      const c = { ...this._detected, ...(this._raw ?? this._config), _board: this._info?.name };
       const cur = await this._hass.callApi('GET', `config/script/config/${SETUP_IDS.script}`);
       const next = cleanupScript(c, this._hass);
+      next.alias = cur.alias ?? next.alias; // the name is set up with the board's name, not changed here
       const pick = (x) => JSON.stringify([x.sequence, x.mode, x.max, x.trace, x.fields]);
       if (pick(cur) !== pick(next)) await this._hass.callApi('POST', `config/script/config/${SETUP_IDS.script}`, next);
     } catch (e) { /* not set up yet, or no rights: nothing to do */ }
@@ -1416,7 +1461,7 @@ const RP_SCHEMA = [
       { name: 'alerts', selector: { boolean: {} } },
       { name: 'weekly_cleanup', selector: { boolean: {} } },
     ] },
-    { name: 'notify', selector: { entity: { domain: 'notify' } } },
+    { name: 'notify', selector: { select: { multiple: true, mode: 'dropdown', custom_value: true, options: 'NOTIFY_OPTIONS' } } },
     { type: 'grid', name: '', schema: [
       { name: 'alert_temperature', selector: { number: { min: 50, max: 85, step: 1, mode: 'box', unit_of_measurement: '°C' } } },
       { name: 'alert_disk', selector: { number: { min: 50, max: 99, step: 1, mode: 'box', unit_of_measurement: '%' } } },
@@ -1450,7 +1495,14 @@ const RP_SCHEMA = [
   ] },
 ];
 const MAINT_KEYS = ['maintenance', 'alerts', 'weekly_cleanup', 'cleanup', 'tuya_restore_scope', 'leftover_files', 'keep_backups', 'camera_clip_hours', 'cleanup_extra', 'ram_apps', 'notify', 'alert_temperature', 'alert_disk', 'alert_ram'];
-const RP_LABELS = { cleanup: 'The Clean up button does (pick what you want; options for things this system has show up by themselves)', leftover_files: 'Leftover files of removed apps & integrations: when found', tuya_restore_scope: 'Tuya Local: which configs to put back after an update', keep_backups: 'Old backups: how many to keep', camera_clip_hours: 'Camera videos: delete after (hours)', cleanup_extra: 'Also run these scripts in the cleanup (your own)', alerts: 'Health alerts (only for the Pi sensors this system has)', weekly_cleanup: 'Scheduled cleanup (the days and time are set in the card: Maintenance → Scheduled cleanup)', maintenance: 'Maintenance: turn on to create one cleanup script and one automation with the Pi alerts and the scheduled cleanup (turning it off takes the alerts and the schedule out again)', name: 'Name (default: board name)', notify: 'Send alerts to (empty: Home Assistant notifications)', alert_temperature: 'Alert above (CPU)', alert_disk: 'Alert above (disk)', alert_ram: 'Alert above (RAM)', cleanup_days: 'Cleanup days (any days)', cleanup_time: 'Cleanup time', cleanup_script: 'Clean up system: script', section: 'Section shown first', cpu: 'CPU usage (%)', cpu_temperature: 'CPU temperature', ram: 'RAM usage (%)', load: 'CPU load', fan: 'Fan speed (optional)', power: 'Power supply (Raspberry Pi Power Supply Checker)', last_boot: 'Last boot (System Monitor; uptime)', memory_use: 'RAM used', memory_free: 'RAM free', swap: 'Swap usage (%)', disk_usage: 'Disk usage (%)', disk_use: 'Disk used', disk_free: 'Disk free', ip: 'IP address', throughput_in: 'Download rate', throughput_out: 'Upload rate', network_in: 'Data received', network_out: 'Data sent', packets_in: 'Packets in', packets_out: 'Packets out' };
+/** The choices for who gets the messages: all phones, Home Assistant notifications, then every notify entity and service. */
+const notifyOptions = (hass) => [
+  { value: ALL_PHONES, label: 'All phones (Home Assistant app)' },
+  { value: HA_NOTIFICATIONS, label: 'Home Assistant notifications' },
+  ...Object.keys(hass?.states ?? {}).filter((id) => id.startsWith('notify.')).map((id) => ({ value: id, label: hass.states[id].attributes?.friendly_name || id })),
+  ...Object.keys(hass?.services?.notify ?? {}).filter((x) => !['send_message', 'persistent_notification', 'notify'].includes(x)).map((x) => ({ value: `notify.${x}`, label: `notify.${x}` })),
+];
+const RP_LABELS = { cleanup: 'The Clean up button does (pick what you want; options for things this system has show up by themselves)', leftover_files: 'Leftover files of removed apps & integrations: when found', tuya_restore_scope: 'Tuya Local: which configs to put back after an update', keep_backups: 'Old backups: how many to keep', camera_clip_hours: 'Camera videos: delete after (hours)', cleanup_extra: 'Also run these scripts in the cleanup (your own)', alerts: 'Health alerts (only for the Pi sensors this system has)', weekly_cleanup: 'Scheduled cleanup (the days and time are set in the card: Maintenance → Scheduled cleanup)', maintenance: 'Maintenance: turn on to create one cleanup script and one automation with the Pi alerts and the scheduled cleanup (turning it off takes the alerts and the schedule out again)', name: 'Name (default: board name)', notify: 'Send alerts and cleanup messages to (one or more; empty: your phone, else Home Assistant notifications)', alert_temperature: 'Alert above (CPU)', alert_disk: 'Alert above (disk)', alert_ram: 'Alert above (RAM)', cleanup_days: 'Cleanup days (any days)', cleanup_time: 'Cleanup time', cleanup_script: 'Clean up system: script', section: 'Section shown first', cpu: 'CPU usage (%)', cpu_temperature: 'CPU temperature', ram: 'RAM usage (%)', load: 'CPU load', fan: 'Fan speed (optional)', power: 'Power supply (Raspberry Pi Power Supply Checker)', last_boot: 'Last boot (System Monitor; uptime)', memory_use: 'RAM used', memory_free: 'RAM free', swap: 'Swap usage (%)', disk_usage: 'Disk usage (%)', disk_use: 'Disk used', disk_free: 'Disk free', ip: 'IP address', throughput_in: 'Download rate', throughput_out: 'Upload rate', network_in: 'Data received', network_out: 'Data sent', packets_in: 'Packets in', packets_out: 'Packets out' };
 
 class RaspberryPiCardEditor extends HTMLElement {
   setConfig(config) { this._config = { ...config }; this._render(); }
@@ -1490,7 +1542,7 @@ class RaspberryPiCardEditor extends HTMLElement {
     this._form.hass = this._hass;
     setIf('data', this._config.maintenance ? { alerts: true, weekly_cleanup: true, cleanup: defaultCleanup(this._hass), leftover_files: 'ask', tuya_restore_scope: 'in_use', keep_backups: 3, camera_clip_hours: 24, ...this._config } : this._config); // both parts start on
     const opts = cleanupOptions(this._hass);
-    setIf('schema', JSON.parse(JSON.stringify(RP_SCHEMA.filter((x) => !x.maintenance || this._config.maintenance)).replace('"CLEANUP_OPTIONS"', JSON.stringify(opts))));
+    setIf('schema', JSON.parse(JSON.stringify(RP_SCHEMA.filter((x) => !x.maintenance || this._config.maintenance)).replace('"CLEANUP_OPTIONS"', JSON.stringify(opts)).replace('"NOTIFY_OPTIONS"', JSON.stringify(notifyOptions(this._hass)))));
     this._renderExtras();
     if (!this._busy) this._note.textContent = this._config.maintenance ? 'Maintenance is set up: one script (System - Clean Up, Free up RAM included) and one automation (System - Raspberry Pi, the alerts and the scheduled cleanup). Changes here update them by themselves.' : '';
   }

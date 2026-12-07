@@ -207,3 +207,29 @@ test('messages go to every target chosen: phones, notify services, all phones or
   const alerts = get('healthParts')({ ...get('detectSensors')(hass), notify: ['notify.a', 'notify.b'] }, 'alerts', h);
   assert.ok(JSON.stringify(alerts).includes('notify.b'), 'alerts go to all of them');
 });
+
+test('the full cleanup sends one message when it starts and one when it ends, and its steps stay quiet', () => {
+  const ph = full({ notify: { mobile_app_pixel: {} } }); ph.states = { ...ph.states, 'notify.pixel': { state: 'x', attributes: {} } };
+  const s = get('cleanupScript')({ ...base, cleanup: ['database', 'system_log', 'camera_clips', 'tuya_restore', 'file_leftovers', 'leftovers'], notify: 'notify.pixel' }, ph);
+  const startAt = s.sequence.findIndex((x) => /^Start:/.test(x.alias ?? ''));
+  const start = s.sequence[startAt + 1], end = s.sequence.at(-1);
+  assert.ok(startAt > 0 && /^End:/.test(end.alias));
+  assert.match(text(start), /The system cleanup started.\\nSteps: Database · System log · Camera videos · Tuya Local · Leftover files · Leftover entities/);
+  const msg = end.sequence[0].data.message;
+  assert.equal(msg.split('\n').length, 2, 'a sentence, then the results on one line');
+  assert.ok(msg.includes('Videos deleted') && msg.includes('Files to delete') && msg.includes("join(' · ')"));
+  assert.equal(start.sequence[0].data.data.tag, end.sequence[0].data.data.tag, 'the end replaces the start on the phone');
+  assert.ok(text(end).includes('RPI_DELETE_LEFTOVERS'), 'the Delete button rides on the summary');
+  // The steps of the full run send nothing of their own; only the summary talks.
+  const mid = text(s.sequence.slice(startAt + 2, -1));
+  assert.ok(!mid.includes('notify.mobile_app_pixel'), 'no message in the middle');
+  // Single jobs still tell their own result.
+  const single = text(s.sequence.find((x) => /Leftover file scan only/.test(x.alias ?? '')));
+  assert.ok(single.includes('notify.mobile_app_pixel'));
+});
+
+test('old backup copies are part of the leftover scan the card installs', () => {
+  const py = fs.readFileSync(path.join(__dirname, '../helpers/leftover_cleanup.py'), 'utf8');
+  assert.equal(get('HELPER_FILES').leftover, py, 'the card carries the same helper as the repo');
+  assert.match(py, /BACKUP_DAYS = 7/);
+});

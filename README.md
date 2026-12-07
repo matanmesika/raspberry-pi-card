@@ -68,7 +68,7 @@ Options for things your system doesn't have are not shown.
 | Tuya Local configs | Puts device configs back after a Tuya Local update removed them, and reloads only the devices that use them. It keeps a copy of the config every set-up Tuya Local device uses, plus any configs you keep in your own folder (`tuya_local_custom`). Runs at every start, right after a Tuya Local update and in the scheduled cleanup. |
 | Camera videos | Deletes saved videos of any camera in `/media` older than the hours you choose (Frigate's own folder is left alone). |
 | Free up RAM | Stops the apps you chose (they start again at the next reboot if they are set to start on boot). |
-| Removed apps & integrations | Finds the leftover files of apps, integrations and cards you removed (weekly, and 15 minutes after the last of a burst of removals) and deletes them with unused app images: after you tap **Delete** (the default) or by itself. Anything it can't be sure about is only reported. |
+| Removed apps & integrations | Finds the leftover files of apps, integrations and cards you removed (weekly, and 15 minutes after the last of a burst of removals), and old backup copies in `/config` (`*.bak`, `*.bak-<date>`, `*.orig`, `*_before_*`, `*.old`) once they are 7 days old, and deletes them with unused app images: after you tap **Delete** (the default) or by itself. Anything it can't be sure about is only reported. |
 
 Ticking **Tuya Local configs**, **Camera videos** or **Removed apps & integrations** makes the card add what that option needs, through the **File editor** app:
 
@@ -91,6 +91,8 @@ Sent to the notify entity you choose (or as Home Assistant notifications), one m
 | Under-voltage / back to normal | `The Raspberry Pi power supply reports under-voltage…` / `…is back to normal.` |
 | Disk above the limit | `The Raspberry Pi disk is filling up.` |
 | RAM above the limit for 10 min | `The Raspberry Pi RAM has been high for 10 minutes.` |
+| The full cleanup starts | `The system cleanup started.` and the steps it will run (`Steps: Database · System log · …`) |
+| The full cleanup ends (replaces the start message on the phone) | `The system cleanup finished.` and what every step did on one line (`Database: compacted · Videos deleted: 3 · Files to delete: 2 (1.4 MB)`). When files wait for a yes, the phone message has the **Delete** button. |
 
 Limits are set in the editor (defaults: CPU 75 °C, disk 85 %, RAM 90 %).
 

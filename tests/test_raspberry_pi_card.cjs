@@ -180,12 +180,12 @@ test('Tuya Local: every config the devices use by default, only your folder when
   for (const k of ['tuya', 'leftover']) assert.ok(get('HELPER_FILES')[k].includes(get('HELPER_MARK')), `${k}: marked, so the card can bring it up to date`);
 });
 
-test('the automation is named for what it does, in the "Area - A, B & C" style, and keeps a name you chose', () => {
+test('the automation is named for what it does, in the "Area - A & B & C" style, and keeps a name you chose', () => {
   const name = get('ownAlias'), mine = get('cardAlias');
-  assert.equal(name({}, { alerts: true, cleanup: true, events: true }), 'System - Maintenance, Monitor & Notifications');
+  assert.equal(name({}, { alerts: true, cleanup: true, events: true }), 'System - Maintenance & Monitor & Notifications');
   assert.equal(name({}, { alerts: true }), 'System - Monitor & Notifications');
   assert.equal(name({}, { events: true }), 'System - Maintenance & Notifications');
-  for (const a of [undefined, 'System - Raspberry Pi', 'System - Maintenance, Monitor & Notifications', 'System - Monitor & Notifications']) assert.ok(mine(a), String(a));
+  for (const a of [undefined, 'System - Raspberry Pi', 'System - Maintenance, Monitor & Notifications', 'System - Maintenance & Monitor & Notifications', 'System - Monitor & Notifications']) assert.ok(mine(a), String(a));
   assert.ok(!mine('My Pi stuff'), 'a name you chose yourself is kept');
   assert.equal(get('leftoverWaitScript')({ cleanup_script: 'script.x' }).alias, 'System - Leftover Check');
 });

@@ -49,9 +49,9 @@ Turn on **Maintenance** in the editor and the card creates and keeps up to date:
 
 | What | Name in Home Assistant | Does |
 | --- | --- | --- |
-| One script | **System - Clean Up** (`script.raspberry_pi_cleanup`) | The cleanup options you ticked, in order. Run with `only: ram` it does only Free up RAM. It keeps its last 20 runs. |
-| One automation | **System - Maintenance & Monitor & Notifications** (named for what you turned on, e.g. **System - Monitor & Notifications** with the alerts only) | The Pi health alerts, the scheduled cleanup and the system events. |
-| One small script | **System - Leftover Check** (`script.raspberry_pi_leftover_wait`) | Only with *Removed apps & integrations*: waits for things to go quiet after a removal, then scans. |
+| One script | **Raspberry Pi 5 - Clean Up** (`script.raspberry_pi_cleanup`) | The cleanup options you ticked, in order. Run with `only: ram` it does only Free up RAM. It keeps its last 20 runs. |
+| One automation | **Raspberry Pi 5 - Maintenance & Monitor & Notifications** (named after the board, or the card's name, and what you turned on: e.g. **Raspberry Pi 5 - Monitor & Notifications** with the alerts only) | The Pi health alerts, the scheduled cleanup and the system events. |
+| One small script | **Raspberry Pi 5 - Leftover Check** (`script.raspberry_pi_leftover_wait`) | Only with *Removed apps & integrations*: waits for things to go quiet after a removal, then scans. |
 
 Change them from the card, not in their own editors: the card writes them again from its settings. Turning Maintenance off takes the alerts and the schedule out again (the script stays). If you had added the card's alerts to another automation before, the card moves them back into its own automation, so nothing runs twice.
 
@@ -77,7 +77,7 @@ Ticking **Tuya Local configs**, **Camera videos** or **Removed apps & integratio
 
 **Ask first or delete by themselves (`leftover_files`):** with **Ask first** the full list goes to Home Assistant notifications and the card's Health alerts (**Delete all**). If the alerts go to a phone with the Home Assistant app, the message also has a **Delete** button. Nothing is deleted until you tap one of them.
 
-**System events:** with these options ticked, the card's automation (`System - Maintenance & Monitor & Notifications`) also reacts to the system. It puts back the Tuya Local configs at every start and right after a Tuya Local update, which it finds by itself through HACS or the Marketplace. After entities are removed, it scans for leftover files once things go quiet; the small `System - Leftover Check` script it adds waits for this. It also handles the phone's **Delete** button. You don't need an automation of your own for any of this.
+**System events:** with these options ticked, the card's automation (`Raspberry Pi 5 - Maintenance & Monitor & Notifications`) also reacts to the system. It puts back the Tuya Local configs at every start and right after a Tuya Local update, which it finds by itself through HACS or the Marketplace. After entities are removed, it scans for leftover files once things go quiet; the small `System - Leftover Check` script it adds waits for this. It also handles the phone's **Delete** button. You don't need an automation of your own for any of this.
 
 Options you don't tick add nothing, and nothing that is already there is changed. Scripts the card added before are brought up to date when you save the card; scripts you wrote yourself are never touched. Restart Home Assistant once afterwards (the editor shows the status and a Restart button).
 
@@ -152,7 +152,7 @@ The sensors are found automatically from System Monitor and the Power Supply Che
 | `alerts` | `true` | The Pi health alerts. |
 | `weekly_cleanup` | `true` | The scheduled cleanup. |
 | `cleanup_schedules` | Sunday 03:30 | Set in the card; e.g. `[{days: [fri], time: "03:30", enabled: true}]`. |
-| `notify` | Home Assistant notifications | A `notify.*` entity for the alerts and cleanup messages. |
+| `notify` | your phone | Who gets the alerts and cleanup messages: one or more `notify.*` targets, `all_phones` (every phone with the Home Assistant app) or `persistent_notification` (Home Assistant notifications). Empty: the phone of whoever sets up the card; when none is found, Home Assistant notifications. A target that was removed is skipped. |
 | `alert_temperature` / `alert_disk` / `alert_ram` | `75` / `85` / `90` | Alert limits (°C / % / %). |
 | `cpu`, `cpu_temperature`, `ram`, `load`, `fan`, `power`, `last_boot`, `memory_use`, `memory_free`, `swap`, `disk_usage`, `disk_use`, `disk_free`, `ip`, `throughput_in`, `throughput_out`, `network_in`, `network_out`, `packets_in`, `packets_out` | automatic | Override any sensor. |
 
@@ -182,4 +182,4 @@ This is an unofficial project, not affiliated with Raspberry Pi Ltd. Raspberry P
 
 **התקנה:** HACS → Custom repositories → `https://github.com/matanmesika/raspberry-pi-card` (סוג Dashboard) → Download, ואז רענון הדפדפן.
 
-**הגדרה:** `type: custom:raspberry-pi-card`. הכרטיס מוצא לבד את החיישנים. בעורך מפעילים Maintenance, מסמנים מה הניקוי עושה, בוחרים לאן נשלחות ההתראות ואילו אפליקציות Free up RAM עוצר. הכרטיס יוצר סקריפט אחד (System - Clean Up) ואוטומציה אחת (System - Maintenance & Monitor & Notifications), ומוסיף ל-configuration.yaml רק את מה שהאפשרויות המסומנות צריכות.
+**הגדרה:** `type: custom:raspberry-pi-card`. הכרטיס מוצא לבד את החיישנים. בעורך מפעילים Maintenance, מסמנים מה הניקוי עושה, בוחרים לאן נשלחות ההתראות ואילו אפליקציות Free up RAM עוצר. הכרטיס יוצר סקריפט אחד (Raspberry Pi 5 - Clean Up) ואוטומציה אחת (Raspberry Pi 5 - Maintenance & Monitor & Notifications), ומוסיף ל-configuration.yaml רק את מה שהאפשרויות המסומנות צריכות.

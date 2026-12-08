@@ -23,7 +23,7 @@ Everything is found automatically. Add the card and it works.
 **Header and gauges**
 - The board name, HA OS version and uptime, and a power-supply pill (*Power OK* / *Under-voltage*).
 - A photo of your board (Raspberry Pi 4 or 5, light and dark), shipped inside the card.
-- CPU and RAM rings that change colour with the load (your theme's success, warning and error colours). Tap a ring to open its sensor.
+- CPU and RAM rings, the same size side by side, that change colour with the load (your theme's success, warning and error colours), with the CPU temperature and the RAM in use (`4.4 / 16.4 GB`) under them. Tap a ring to open its sensor.
 
 **System tab:** temperature and fan speed, CPU load, power supply, uptime, and a **Software** line (Home Assistant, OS and kernel versions, *Up to date* or how many updates are waiting).
 

@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.26.0';
+const CARD_VERSION = '1.26.1';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -42,6 +42,11 @@ const bytesText = (mb) => {
   if (mb >= 1024 * 1024) return `${round(mb / 1024 / 1024, 2)} TB`;
   if (mb >= 1024) return `${round(mb / 1024, 1)} GB`;
   return `${Math.round(mb)} MB`;
+};
+/** Used and total memory as one short line: "4.4 / 16.4 GB" when both share a unit, else "900 MB / 1.9 GB". */
+const usedOfText = (used, total) => {
+  const [a, ua] = bytesText(used).split(' '), t = bytesText(total);
+  return ua === t.split(' ')[1] ? `${a} / ${t}` : `${bytesText(used)} / ${t}`;
 };
 /** MB/s → "14 kB/s" / "1.2 MB/s". */
 const rateText = (mbs) => {
@@ -699,8 +704,9 @@ const STYLE = `
   .board img[hidden] { display: none; }
   .board ha-icon { color: var(--rp-accent); --mdc-icon-size: 72px; }
   .board ha-icon[hidden] { display: none; }
-  .gauges { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .gauge { position: relative; display: grid; justify-items: center; cursor: pointer; }
+  /* Two equal columns: the rings stay the same size whatever the text under them (a long line wraps at its separator). */
+  .gauges { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .gauge { position: relative; display: grid; align-content: start; justify-items: center; min-width: 0; cursor: pointer; }
   .gauge svg { width: 100%; max-width: 132px; overflow: visible; }
   .gauge .track { fill: none; stroke: var(--rp-fill); stroke-width: 9; stroke-linecap: round; }
   .gauge .arc { fill: none; stroke: var(--rp-accent); stroke-width: 9; stroke-linecap: round; transition: stroke-dashoffset .6s ease, stroke .3s; }
@@ -711,7 +717,7 @@ const STYLE = `
   .gauge .val { font-size: 22px; font-weight: 800; fill: var(--rp-text); text-anchor: middle; dominant-baseline: middle; }
   .gauge .unit { font-size: 11px; font-weight: 600; fill: var(--rp-muted); text-anchor: middle; }
   .gauge .lbl { margin-top: -6px; font-size: 13px; font-weight: 700; letter-spacing: .5px; }
-  .gauge .sub { font-size: 12px; color: var(--rp-muted); white-space: nowrap; }
+  .gauge .sub { max-width: 100%; font-size: 12px; line-height: 1.25; color: var(--rp-muted); text-align: center; }
   .tabs { flex: none; display: grid; grid-template-columns: repeat(var(--n, 4), auto); justify-content: stretch; gap: 4px; padding: 4px; border-radius: var(--rp-r); background: var(--rp-fill); }
   .tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 6px; min-width: 0; white-space: nowrap; border: 0; border-radius: max(4px, calc(var(--rp-r) - 4px)); color: var(--rp-muted); background: transparent; font: inherit; font-size: 14px; cursor: pointer; }
   .tabs button ha-icon { --mdc-icon-size: 18px; }
@@ -1351,7 +1357,8 @@ class RaspberryPiCard extends HTMLElement {
     const v = value === undefined ? undefined : Math.max(0, Math.min(100, value));
     el.querySelector('.arc').setAttribute('stroke-dashoffset', String(v === undefined ? ARC : ARC * (1 - v / 100)));
     el.querySelector('.val').textContent = v === undefined ? '—' : String(Math.round(value));
-    el.querySelector('.sub').textContent = sub;
+    // Words of a value stay together ("4.4 GB"); a too-long line breaks only after a / or · separator.
+    el.querySelector('.sub').textContent = String(sub ?? '').replace(/ /g, '\u00a0').replace(/\u00a0([/·])\u00a0/g, '\u00a0$1 ');
     el.className = `gauge ${value === undefined ? '' : level(value, warn, danger) || 'ok'}`;
   }
 
@@ -1462,7 +1469,7 @@ class RaspberryPiCard extends HTMLElement {
     const temp = num(this._s(c.cpu_temperature));
     this._gauge('cpu', num(this._s(c.cpu)), temp === undefined ? '' : `${round(temp)} °C`, 50, 80);
     const used = num(this._s(c.memory_use)), free = num(this._s(c.memory_free));
-    this._gauge('ram', num(this._s(c.ram)), used !== undefined && free !== undefined ? `${bytesText(used)} / ${bytesText(used + free)}` : '', 60, 85);
+    this._gauge('ram', num(this._s(c.ram)), used !== undefined && free !== undefined ? usedOfText(used, used + free) : '', 60, 85);
     // Section.
     root.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.s === this._section));
     const html = this._section === 'maintenance' ? this._maintenance() : this._tiles(this._section).map(([icon, k, v, entity, lvl, bar, wide, sheet, path]) => `

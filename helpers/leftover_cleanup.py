@@ -5,16 +5,25 @@
   leftover_cleanup.py clean   delete what the last scan found (checked again first),
                               then let the Supervisor remove unused app images
 
+It looks at every folder Home Assistant can reach: /config, /media and /share.
 Only things that nothing uses are deleted:
   - custom_components/<domain> with no config entry, no YAML config and no HACS install
   - www/community/<folder> that is not a card installed through HACS
-  - empty folders under /config (outside system folders)
-  - old backup copies in /config itself (*.bak, *.bak-<date>, *.orig, *_before_*, *.old)
-    that are older than 7 days, so a fresh backup stays until you know the change works
+  - folders in /media and /share named after an app (add-on) that is no longer installed
+    (an app the Supervisor knows of, so your own folders are never taken for one)
+  - empty video files in /media (under 10 KB: a recording that failed), once they are 10 minutes old
+  - empty folders under /config (outside system folders), /media and /share
+  - old backup copies in any of their names (x.bak, x.bak-<date>, x_backup.yaml, x.orig,
+    x.old, x.prev, x.save, x~, x_before_*, "x copy.yaml" ...) in /config, /media and /share,
+    once they are 7 days old, so a fresh backup stays until you know the change works.
+    The system folders of /config and the data folders of apps (zigbee2mqtt, esphome ...)
+    are never searched: their files belong to Home Assistant and the apps
+  - files nobody needs (.DS_Store, Thumbs.db, ._x, editor swap files, *.tmp, half downloads)
+    once they are a day old
 Reported only, never deleted:
   - integrations installed through HACS that have no config entry (uninstall them there)
   - dashboard resources whose /local/ file is missing (remove them in the dashboard resources)
-Paths in leftover_cleanup_ignore.txt (one per line, relative to /config) are never touched.
+Paths in leftover_cleanup_ignore.txt (one per line, relative to /config or absolute) are never touched.
 Installed by the Raspberry Pi card.
 """
 
@@ -30,6 +39,8 @@ import urllib.request
 from pathlib import Path
 
 CONFIG = Path(os.environ.get("HA_CONFIG_DIR", "/config"))
+MEDIA = Path(os.environ.get("HA_MEDIA_DIR", "/media"))
+SHARE = Path(os.environ.get("HA_SHARE_DIR", "/share"))
 HERE = CONFIG / "scripts"
 STATE = HERE / "leftover_cleanup_last.json"
 IGNORE = HERE / "leftover_cleanup_ignore.txt"
@@ -37,9 +48,34 @@ IGNORE = HERE / "leftover_cleanup_ignore.txt"
 # Folders under /config that HA or its apps manage; empty ones there are expected.
 # Backup copies left next to the config (by you, an app or a card): deleted once they are this many days old.
 BACKUP_DAYS = 7
-BACKUP_NAME = re.compile(r"\.bak($|[-._])|\.orig($|\.)|_before_|\.old$", re.IGNORECASE)
+# Every way a backup copy tends to be named (checked on the name with spaces trimmed, any letter case):
+#   x.bak  x.bak1  x.yaml.bak-20261207  x.bak.json  x_backup.yaml  x-bkp  x.orig  x.orig.js  x.old  x.prev
+#   x.save  x.sav  x.rej  x~  x_before_fix  x.yaml.20261207.bak  "x copy.yaml"  "x (copy).yaml"  "x - Copy.yaml"
+BACKUP_NAME = re.compile(
+    r"\.(bak|bk|bkp|bck|backup|orig|old|prev|save|sav|rej)\d*($|[. (~]|[-_]\d)"  # a backup "extension", anywhere
+    r"|[_-](bak|bkp|bck|backup)\d*($|[. (]|[-_]\d)"                                 # x_backup.yaml, x-bak-1
+    r"|_before_|~$"                                                            # x_before_fix, editor copies x~
+    r"|( - |[ _(])copy\)?(\.[a-z0-9]+)?$",                                      # "x copy.yaml", "x (copy).yaml"
+    re.IGNORECASE,
+)
+# Files nobody needs: what editors, other computers and downloads leave behind.
+JUNK_NAME = re.compile(
+    r"^(\.ds_store|thumbs\.db|desktop\.ini|\.directory)$|^\._.+"            # macOS / Windows / Linux desktop files
+    r"|\.(swp|swo|swn|tmp|temp|part|partial|crdownload|download)$",           # editor swap, temp, half downloads
+    re.IGNORECASE,
+)
+JUNK_DAYS = 1
 # Files Home Assistant itself keeps and rotates: never touched.
 SYSTEM_FILES = re.compile(r"^home-assistant(_v2\.db|\.log)", re.IGNORECASE)
+# Video files under 10 KB hold no picture (a recording that failed). Younger ones may still be recording.
+VIDEO_NAME = re.compile(r"\.(mp4|mkv|mov|avi|webm|ts)$", re.IGNORECASE)
+EMPTY_VIDEO_BYTES = 10_000
+EMPTY_VIDEO_MINUTES = 10
+
+# Data folders of apps and add-ons: their files (coordinator_backup.json and the like) are the app's own and are
+# never searched, whether or not the Supervisor can be asked which apps exist.
+APP_DIRS = {"zigbee2mqtt", "esphome", "node_red", "nodered", "appdaemon", "matter_server", "music_assistant",
+            "frigate", "mosquitto", "zwave_js", "zwavejs2mqtt", "openthread", "deconz", "influxdb", "grafana", "vscode"}
 
 SYSTEM_DIRS = {".storage", ".cache", ".cloud", "deps", "tts", "blueprints", "custom_components", "www", "themes", "image", "backups"}
 
@@ -52,11 +88,51 @@ def _load(name: str) -> dict:
         return {}
 
 
+def _supervisor(path: str):
+    """GET from the Supervisor API (None when it can't be reached, e.g. outside Home Assistant OS)."""
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        return None
+    req = urllib.request.Request(f"http://supervisor{path}", headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8")).get("data")
+    except Exception:  # noqa: BLE001 - no Supervisor: the app checks are skipped
+        return None
+
+
+def _keys(slug: str, name: str) -> set[str]:
+    """Folder names an app may use: its slug, the slug without the repository prefix, its name."""
+    keys = {_key(slug), _key(slug.split("_", 1)[-1]) if "_" in slug else _key(slug), _key(name)}
+    return {k for k in keys if len(k) >= 4}
+
+
+def _apps():
+    """(keys of installed apps, keys of every app the Supervisor knows of), or None without the Supervisor."""
+    store = _supervisor("/store/addons")
+    installed = _supervisor("/addons")
+    if store is None or installed is None:
+        return None
+    mine = set()
+    for app in installed.get("addons", []):
+        mine |= _keys(app.get("slug", ""), app.get("name", ""))
+    known = set()
+    for app in store.get("addons", []) if isinstance(store, dict) else store:
+        known |= _keys(app.get("slug", ""), app.get("name", ""))
+    return mine, known - mine
+
+
+def _key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
 def _ignored() -> set[str]:
     try:
-        return {line.strip().strip("/") for line in IGNORE.read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")}
+        lines = [line.strip().rstrip("/") for line in IGNORE.read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")]
     except OSError:
         return set()
+    # Relative to /config ("custom_components/x") or absolute ("/media/x").
+    return set(lines) | {line.lstrip("/") for line in lines}
 
 
 def _size(path: Path) -> int:
@@ -70,6 +146,30 @@ def _size(path: Path) -> int:
             except OSError:
                 pass
     return total
+
+
+def _empty(path: Path) -> bool:
+    """Really empty: hidden files and folders count too, so nothing hidden is ever deleted with it."""
+    try:
+        return not any(path.iterdir())
+    except OSError:
+        return False
+
+
+def _old_copy(add, delete: list, f: Path, now: float) -> None:
+    """A backup copy older than BACKUP_DAYS, or a junk file older than JUNK_DAYS, goes on the delete list."""
+    name = f.name.strip()
+    backup, junk = BACKUP_NAME.search(name), JUNK_NAME.search(name)
+    if not (backup or junk):
+        return
+    try:
+        days = (now - f.stat().st_mtime) / 86400
+    except OSError:
+        return
+    if backup and days >= BACKUP_DAYS:
+        add(delete, "backup", f, f"old backup copy ({int(days)} days old)")
+    elif junk and not backup and days >= JUNK_DAYS:
+        add(delete, "junk", f, "temporary or system file nobody needs")
 
 
 def _yaml_domains() -> set[str]:
@@ -104,8 +204,8 @@ def scan() -> dict:
     report: list[dict] = []
 
     def add(target: list, kind: str, path: Path, why: str) -> None:
-        rel = str(path.relative_to(CONFIG))
-        if rel in ignored:
+        rel = str(path.relative_to(CONFIG)) if path.is_relative_to(CONFIG) else str(path)
+        if rel in ignored or str(path) in ignored:
             return
         target.append({"kind": kind, "path": rel, "why": why, "bytes": _size(path)})
 
@@ -130,23 +230,55 @@ def scan() -> dict:
         if url.startswith("/local/") and not (CONFIG / "www" / url[len("/local/"):]).exists():
             report.append({"kind": "resource", "path": url, "why": "dashboard resource points to a missing file - remove it in Dashboards > Resources", "bytes": 0})
 
+    # The apps' data folders are theirs: not searched for empty folders, backup copies or junk.
+    apps = _apps()
+    app_keys = APP_DIRS | (apps[0] | apps[1] if apps else set())
     for root, dirs, files in os.walk(CONFIG, topdown=True):
         rootp = Path(root)
         rel_parts = rootp.relative_to(CONFIG).parts
         if rootp == CONFIG:
-            dirs[:] = [d for d in dirs if d not in SYSTEM_DIRS and not d.startswith(".")]
+            dirs[:] = [d for d in dirs if d not in SYSTEM_DIRS and not d.startswith(".") and _key(d) not in app_keys]
             continue
         dirs[:] = [d for d in dirs if not d.startswith((".", "__"))]
-        if not dirs and not files and rel_parts:
+        if not dirs and not files and rel_parts and rootp != HERE and _empty(rootp):
             add(delete, "folder", rootp, "empty folder")
-    # Old backup copies in /config itself (files only; folders and system files are left alone).
+    # Old backup copies and junk files anywhere in /config outside the system folders (custom_components, www,
+    # .storage, deps, blueprints, themes and the others are left alone).
     now = time.time()
-    for f in sorted(p for p in CONFIG.iterdir() if p.is_file()):
-        if not BACKUP_NAME.search(f.name) or SYSTEM_FILES.match(f.name):
+    for dirpath, dirs, files in os.walk(CONFIG, topdown=True):
+        here = Path(dirpath)
+        dirs[:] = [d for d in dirs if not d.startswith((".", "__"))
+                   and not (here == CONFIG and (d in SYSTEM_DIRS or _key(d) in app_keys))]
+        for name in sorted(files):
+            if SYSTEM_FILES.match(name.strip()):
+                continue
+            _old_copy(add, delete, here / name, now)
+    # /media and /share: folders of apps that are gone, failed recordings, empty folders, old backup copies.
+    # The folders of apps that are installed are the apps' own and are not searched.
+    for root in (MEDIA, SHARE):
+        if not root.is_dir():
             continue
-        days = (now - f.stat().st_mtime) / 86400
-        if days >= BACKUP_DAYS:
-            add(delete, "backup", f, f"old backup copy ({int(days)} days old)")
+        for d in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")):
+            if apps and _key(d.name) in apps[1]:
+                add(delete, "app", d, "files of an app that is no longer installed")
+        gone = {x["path"] for x in delete}
+        for dirpath, dirs, files in os.walk(root, topdown=True):
+            here = Path(dirpath)
+            dirs[:] = [x for x in dirs if not x.startswith(".") and str(here / x) not in gone
+                       and not (here == root and _key(x) in app_keys)]
+            for name in files:
+                f = here / name
+                try:
+                    st = f.stat()
+                except OSError:
+                    continue
+                age = now - st.st_mtime
+                if root == MEDIA and st.st_size < EMPTY_VIDEO_BYTES and VIDEO_NAME.search(name) and age >= EMPTY_VIDEO_MINUTES * 60:
+                    add(delete, "video", f, "empty video (the recording failed)")
+                else:
+                    _old_copy(add, delete, f, now)
+            if here != root and not dirs and not files and _empty(here):
+                add(delete, "folder", here, "empty folder")
     # Empty folders inside www (outside community, which HACS manages).
     www = CONFIG / "www"
     if www.is_dir():
@@ -154,7 +286,7 @@ def scan() -> dict:
             rootp = Path(root)
             if rootp == www or "community" in rootp.relative_to(www).parts[:1]:
                 continue
-            if not dirs and not files:
+            if not dirs and not files and _empty(rootp):
                 add(delete, "folder", rootp, "empty folder")
 
     result = {"delete": delete, "report": report}

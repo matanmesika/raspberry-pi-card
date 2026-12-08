@@ -13,6 +13,7 @@ jobs:
       - run: node --check dist/raspberry-pi-card.js
       - run: node --test tests/test_raspberry_pi_card.cjs
       - run: python3 -m py_compile helpers/*.py
+      - run: python3 tests/test_leftover_cleanup.py
   hacs:
     runs-on: ubuntu-latest
     steps:

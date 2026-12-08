@@ -49,9 +49,9 @@ Turn on **Maintenance** in the editor and the card creates and keeps up to date:
 
 | What | Name in Home Assistant | Does |
 | --- | --- | --- |
-| One script | **Raspberry Pi 5 - Clean Up** (`script.raspberry_pi_cleanup`) | The cleanup options you ticked, in order. Run with `only: ram` it does only Free up RAM. It keeps its last 20 runs. |
-| One automation | **Raspberry Pi 5 - Maintenance & Monitor & Notifications** (named after the board, or the card's name, and what you turned on: e.g. **Raspberry Pi 5 - Monitor & Notifications** with the alerts only) | The Pi health alerts, the scheduled cleanup and the system events. |
-| One small script | **Raspberry Pi 5 - Leftover Check** (`script.raspberry_pi_leftover_wait`) | Only with *Removed apps & integrations*: waits for things to go quiet after a removal, then scans. |
+| One script | **System - Clean Up** (`script.raspberry_pi_cleanup`) | The cleanup options you ticked, in order. Run with `only: ram` it does only Free up RAM. It keeps its last 20 runs. |
+| One automation | **System - Maintenance & Monitor & Notifications** (named after what you turned on: e.g. **System - Monitor & Notifications** with the alerts only) | The Pi health alerts, the scheduled cleanup and the system events. |
+| One small script | **System - Leftover Check** (`script.raspberry_pi_leftover_wait`) | Only with *Removed apps & integrations*: waits for things to go quiet after a removal, then scans. |
 
 Change them from the card, not in their own editors: the card writes them again from its settings. Turning Maintenance off takes the alerts and the schedule out again (the script stays). If you had added the card's alerts to another automation before, the card moves them back into its own automation, so nothing runs twice.
 
@@ -68,7 +68,7 @@ Options for things your system doesn't have are not shown.
 | Tuya Local configs | Puts device configs back after a Tuya Local update removed them, and reloads only the devices that use them. It keeps a copy of the config every set-up Tuya Local device uses, plus any configs you keep in your own folder (`tuya_local_custom`). Runs at every start, right after a Tuya Local update and in the scheduled cleanup. |
 | Camera videos | Deletes saved videos of any camera in `/media` older than the hours you choose (Frigate's own folder is left alone). |
 | Free up RAM | Stops the apps you chose (they start again at the next reboot if they are set to start on boot). |
-| Removed apps & integrations | Finds the leftover files of apps, integrations and cards you removed (weekly, and 15 minutes after the last of a burst of removals), and old backup copies in `/config` (`*.bak`, `*.bak-<date>`, `*.orig`, `*_before_*`, `*.old`) once they are 7 days old, and deletes them with unused app images: after you tap **Delete** (the default) or by itself. Anything it can't be sure about is only reported. |
+| Removed apps & integrations | Scans every folder Home Assistant can reach (`/config`, `/media`, `/share`), weekly and 15 minutes after the last of a burst of removals. It finds the leftover files of integrations and cards you removed, folders of apps that are no longer installed, empty video files (failed recordings), empty folders, old backup copies in any of their names (`x.bak`, `x.bak-<date>`, `x_backup.yaml`, `x.orig`, `x.old`, `x.prev`, `x~`, `x_before_*`, `x copy.yaml` …) once they are 7 days old, and files nobody needs (`.DS_Store`, `Thumbs.db`, editor swap files, `*.tmp`, half downloads) once they are a day old. The system folders of `/config` (`custom_components`, `www`, `.storage`, `deps`, `blueprints`, `themes` and the like) are never searched for these. It deletes them with unused app images: after you tap **Delete** (the default) or by itself. Anything it can't be sure about is only reported. Paths in `/config/scripts/leftover_cleanup_ignore.txt` are never touched. |
 
 Ticking **Tuya Local configs**, **Camera videos** or **Removed apps & integrations** makes the card add what that option needs, through the **File editor** app:
 

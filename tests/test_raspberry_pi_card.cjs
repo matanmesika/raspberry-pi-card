@@ -181,16 +181,32 @@ test('Tuya Local: every config the devices use by default, only your folder when
   for (const k of ['tuya', 'leftover']) assert.ok(get('HELPER_FILES')[k].includes(get('HELPER_MARK')), `${k}: marked, so the card can bring it up to date`);
 });
 
-test('the automation is named after the board (or the card name) and what it does, "Name - A & B & C", and keeps a name you chose', () => {
+test('the automation and the scripts are named "System - …" and what they do, and keep a name you chose', () => {
   const name = get('ownAlias'), mine = get('cardAlias');
-  assert.equal(name({ _board: 'Raspberry Pi 5' }, { alerts: true, cleanup: true, events: true }), 'Raspberry Pi 5 - Maintenance & Monitor & Notifications');
-  assert.equal(name({ _board: 'Raspberry Pi 5', name: 'Home Server' }, { alerts: true }), 'Home Server - Monitor & Notifications');
-  assert.equal(name({}, { events: true }), 'Raspberry Pi - Maintenance & Notifications');
-  assert.equal(get('cleanupScript')({ cleanup: [], _board: 'Raspberry Pi 5' }, hass).alias, 'Raspberry Pi 5 - Clean Up');
-  assert.equal(get('leftoverWaitScript')({ cleanup_script: 'script.x', _board: 'Raspberry Pi 5' }).alias, 'Raspberry Pi 5 - Leftover Check');
+  assert.equal(name({ _board: 'Raspberry Pi 5' }, { alerts: true, cleanup: true, events: true }), 'System - Maintenance & Monitor & Notifications');
+  assert.equal(name({ name: 'Home Server' }, { alerts: true }), 'System - Monitor & Notifications', 'the card title does not name them');
+  assert.equal(name({}, { events: true }), 'System - Maintenance & Notifications');
+  assert.equal(get('cleanupScript')({ cleanup: [] }, hass).alias, 'System - Clean Up');
+  assert.equal(get('leftoverWaitScript')({ cleanup_script: 'script.x' }).alias, 'System - Leftover Check');
   for (const a of [undefined, 'System - Raspberry Pi', 'System - Maintenance, Monitor & Notifications', 'System - Maintenance & Monitor & Notifications', 'System - Monitor & Notifications']) assert.ok(mine(a), String(a));
   assert.ok(!mine('My Pi stuff'), 'a name you chose yourself is kept');
-  assert.ok(mine('Raspberry Pi 5 - Maintenance & Monitor & Notifications'));
+  assert.ok(mine('Raspberry Pi 5 - Maintenance & Monitor & Notifications'), 'the old board name is renamed');
+});
+
+test('opening the card renames what it made before to "System - …" and keeps names of your own', async () => {
+  const store = {
+    'config/automation/config/raspberry_pi_health': { alias: 'Raspberry Pi 5 - Maintenance & Monitor & Notifications', triggers: [{ id: 'rpi_temp_high' }, { id: 'rpi_weekly_cleanup' }, { id: 'rpi_ev_removed' }] },
+    'config/script/config/raspberry_pi_leftover_wait': { alias: 'Raspberry Pi 5 - Leftover Check', sequence: [] },
+  };
+  const posted = {};
+  const h = { callApi: async (m, url, body) => { if (m === 'GET') { if (!store[url]) throw new Error('404'); return JSON.parse(JSON.stringify(store[url])); } posted[url] = body; } };
+  await get('renameOwn')(h, {});
+  assert.equal(posted['config/automation/config/raspberry_pi_health'].alias, 'System - Maintenance & Monitor & Notifications');
+  assert.equal(posted['config/script/config/raspberry_pi_leftover_wait'].alias, 'System - Leftover Check');
+  store['config/automation/config/raspberry_pi_health'].alias = 'My own name';
+  delete posted['config/automation/config/raspberry_pi_health'];
+  await get('renameOwn')(h, {});
+  assert.equal(posted['config/automation/config/raspberry_pi_health'], undefined, 'your own name is kept');
 });
 
 test('messages go to every target chosen: phones, notify services, all phones or Home Assistant notifications', () => {
@@ -232,4 +248,5 @@ test('old backup copies are part of the leftover scan the card installs', () => 
   const py = fs.readFileSync(path.join(__dirname, '../helpers/leftover_cleanup.py'), 'utf8');
   assert.equal(get('HELPER_FILES').leftover, py, 'the card carries the same helper as the repo');
   assert.match(py, /BACKUP_DAYS = 7/);
+  assert.match(py, /MEDIA = Path/); assert.match(py, /SHARE = Path/);
 });

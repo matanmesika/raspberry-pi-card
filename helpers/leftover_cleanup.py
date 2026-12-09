@@ -3,7 +3,8 @@
 
   leftover_cleanup.py scan    find leftovers, save the list, print a JSON summary
   leftover_cleanup.py clean   delete what the last scan found (checked again first),
-                              then let the Supervisor remove unused app images
+                              then let the Supervisor remove unused app images. When the card
+                              wrote leftover_cleanup_only.txt, only the paths in it are deleted
 
 It looks at every folder Home Assistant can reach: /config, /media and /share.
 Only things that nothing uses are deleted:
@@ -45,6 +46,8 @@ SHARE = Path(os.environ.get("HA_SHARE_DIR", "/share"))
 HERE = CONFIG / "scripts"
 STATE = HERE / "leftover_cleanup_last.json"
 IGNORE = HERE / "leftover_cleanup_ignore.txt"
+# Written by the card to delete only some of the found items (one path per line, as the scan lists them); read once.
+ONLY = HERE / "leftover_cleanup_only.txt"
 
 # Folders under /config that HA or its apps manage; empty ones there are expected.
 # Backup copies left next to the config (by you, an app or a card): deleted once they are this many days old.
@@ -334,15 +337,29 @@ def _repair_images() -> str:
     return "done" if got[0] == 200 else f"failed ({got[0]})"
 
 
+def _only() -> set[str] | None:
+    """The items picked in the card (None: everything the scan found). The file is used once."""
+    try:
+        text = ONLY.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        ONLY.unlink()
+    except OSError:
+        pass
+    return {line.strip() for line in text.splitlines() if line.strip()}
+
+
 def clean() -> dict:
     try:
         last = json.loads(STATE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"deleted": [], "errors": ["no scan to act on - run a scan first"], "images": "skipped", "freed_mb": 0}
+    only = _only()
     still = {i["path"] for i in scan()["delete"]}  # check again: only delete what still qualifies
     deleted, errors, freed = [], [], 0
     for item in last.get("delete", []):
-        if item["path"] not in still:
+        if item["path"] not in still or (only is not None and item["path"] not in only):
             continue
         path = CONFIG / item["path"]
         try:
@@ -351,7 +368,7 @@ def clean() -> dict:
             deleted.append(item["path"])
         except OSError as err:
             errors.append(f"{item['path']}: {err.strerror}")
-    images = _repair_images()
+    images = _repair_images() if only is None else "skipped"  # unused app images go with a full clean only
     scan()  # refresh the saved list after deleting
     return {"deleted": deleted, "errors": errors, "freed_mb": round(freed / 1e6, 1), "images": images}
 

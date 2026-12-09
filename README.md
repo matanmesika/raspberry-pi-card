@@ -32,14 +32,14 @@ Everything is found automatically. Add the card and it works.
 **Memory tab:** RAM, disk and swap with bars, the data disk and the active boot slot.
 
 **Maintenance tab**
-- **Clean up system:** runs the cleanup (tap twice: the first tap arms the button).
+- **Clean up system:** runs the cleanup (tap twice: the first tap arms the button). Once the cleanup answers, the same row shows it: **N files to delete** or **N deleted**, with an arrow, and a tap opens the **Leftover files** list. There every file and folder has its full path and its own **Delete** button, with **Delete all** on top, and **Deleted last time** lists what was deleted and when until you tap **Clear**. Once everything is deleted and cleared, the row is the Clean up button again.
 - **Free up RAM:** opens the RAM pop-up with every running app, sorted by memory, with a Stop button per app and one button that stops all the apps you chose in the editor. The row shows when it last ran.
 - **Scheduled cleanup:** pick any days and a time, like an alarm clock. Save closes the pop-up.
-- **Health alerts:** shows only what needs attention, with a fix button for each: Home Assistant repairs (fix or ignore), apps that stopped with an error (start), leftover entities (disable), missing dashboard resources (remove), leftover files of removed apps and integrations (clean up), plus the Pi itself (temperature, under-voltage, disk, RAM).
+- **Health alerts:** shows only what needs attention, with a fix button for each: Home Assistant repairs (fix or ignore), apps that stopped with an error (start), leftover entities (disable), missing dashboard resources (remove), leftover files that need your own action (uninstall in HACS, remove a resource), plus the Pi itself (temperature, under-voltage, disk, RAM).
 
 **Software pop-up:** Check for updates, the system versions, and every waiting update (system, apps, integrations, devices) with an Install button. A backup is taken first where the update offers one.
 
-**Pop-ups** sit on top of the card and never get bigger than it, take their surface and blur from your theme, have a Back button (Esc also closes them), and the page keeps scrolling while one is open.
+**Pop-ups** sit on top of the card and never get bigger than it, and all open at the same place, with the title and Back button at the same height. Software and Scheduled cleanup are just big enough to show everything without scrolling; the lists (Leftover files, Health alerts, RAM) have one fixed size and scroll inside only when the list is longer. They take their surface and blur from your theme, have a Back button (Esc also closes them), and the page keeps scrolling while one is open.
 
 **Theme:** colours, borders, radius and hover come from your theme. Set `--raspberry-accent` in a theme or card-mod to change the accent.
 
@@ -75,7 +75,7 @@ Ticking **Tuya Local configs**, **Camera videos** or **Removed apps & integratio
 - the helper script, in `/config/scripts/` (from [`helpers/`](helpers), only if no file with that name is there);
 - the missing `shell_command:` lines in `configuration.yaml`, or in the file it includes for `shell_command`. A backup is saved first, the configuration is checked, and the change is undone if the check fails.
 
-**Ask first or delete by themselves (`leftover_files`):** with **Ask first** the full list goes to Home Assistant notifications and the card's Health alerts (**Delete all**). If the alerts go to a phone with the Home Assistant app, the message also has a **Delete** button. Nothing is deleted until you tap one of them.
+**Ask first or delete by themselves (`leftover_files`):** with **Ask first** the full list goes to Home Assistant notifications and to the card's **Leftover files** list on the Clean up row (**Delete** per item, or **Delete all**). If the alerts go to a phone with the Home Assistant app, the message also has a **Delete** button. Nothing is deleted until you tap one of them.
 
 **System events:** with these options ticked, the card's automation (`Raspberry Pi 5 - Maintenance & Monitor & Notifications`) also reacts to the system. It puts back the Tuya Local configs at every start and right after a Tuya Local update, which it finds by itself through HACS or the Marketplace. After entities are removed, it scans for leftover files once things go quiet; the small `System - Leftover Check` script it adds waits for this. It also handles the phone's **Delete** button. You don't need an automation of your own for any of this.
 
@@ -93,6 +93,7 @@ Sent to the notify entity you choose (or as Home Assistant notifications), one m
 | RAM above the limit for 10 min | `The Raspberry Pi RAM has been high for 10 minutes.` |
 | The full cleanup starts | `The system cleanup started.` and the steps it will run (`Steps: Database · System log · …`) |
 | The full cleanup ends (replaces the start message on the phone) | `The system cleanup finished.` and what every step did on one line (`Database: compacted · Videos deleted: 3 · Files to delete: 2 (1.4 MB)`). When files wait for a yes, the phone message has the **Delete** button. |
+| Leftover files found / deleted | `The leftover scan found files of removed apps and integrations to delete.` (with the **Delete** button) / `The leftovers of removed apps and integrations were deleted.` Tapping either message (or the cleanup summary) opens the card's **Leftover files** list: the files waiting to be deleted, and **Deleted last time** with the full path of everything that was deleted (until you tap **Clear**). |
 
 Limits are set in the editor (defaults: CPU 75 °C, disk 85 %, RAM 90 %).
 
@@ -145,7 +146,7 @@ The sensors are found automatically from System Monitor and the Power Supply Che
 | `section` | `system` | Tab shown first: `system`, `network`, `memory` or `maintenance`. |
 | `maintenance` | `false` | Creates the cleanup script and the automation (see above). |
 | `cleanup` | `[database, leftovers]` (+ `tuya_restore` when Tuya Local is found) | Cleanup options: `database`, `leftovers`, `backups`, `system_log`, `tuya_restore`, `camera_clips`, `ram_apps`, `file_leftovers`. |
-| `leftover_files` | `ask` | With `file_leftovers`: `ask` (a Delete button on the phone, or Delete all in Health alerts) or `auto` (deleted by themselves). |
+| `leftover_files` | `ask` | With `file_leftovers`: `ask` (a Delete button on the phone, or the Leftover files list on the Clean up row) or `auto` (deleted by themselves). |
 | `tuya_restore_scope` | `in_use` | With `tuya_restore`: `in_use` (every config the Tuya Local devices use, plus your folder) or `folder` (only your folder). |
 | `keep_backups` | `3` | Automatic backups to keep (with `backups`). |
 | `camera_clip_hours` | `24` | Age in hours after which camera videos are deleted (with `camera_clips`). |

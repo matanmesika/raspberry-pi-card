@@ -4,9 +4,12 @@ import importlib.util
 import json
 import os
 import pathlib
+import socketserver
 import tempfile
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler
 
 HELPER = pathlib.Path(__file__).resolve().parent.parent / "helpers" / "leftover_cleanup.py"
 APPS = {
@@ -124,6 +127,72 @@ class LeftoverScan(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             self.m.main()
         self.assertIn("count", json.loads(buf.getvalue()))
+
+
+class _Handler(BaseHTTPRequestHandler):
+    seen: list = []
+
+    def _answer(self):
+        _Handler.seen.append((self.command, self.path, self.headers.get("Authorization")))
+        body = json.dumps({"result": "ok", "data": APPS.get(self.path, {})}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = _answer
+
+    def log_message(self, *args):
+        pass
+
+
+class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+    def get_request(self):
+        request, _ = super().get_request()
+        return request, ("local", 0)
+
+
+class SupervisorSocket(unittest.TestCase):
+    """The Supervisor is called over its Unix socket without a token (the token over TCP ends in HA 2027.6)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.sock = os.path.join(self.tmp.name, "supervisor.sock")
+        self.server = _UnixServer(self.sock, _Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        _Handler.seen = []
+        os.environ["SUPERVISOR_SOCKET"] = self.sock
+        os.environ["SUPERVISOR_TOKEN"] = "must-not-be-used"
+        spec = importlib.util.spec_from_file_location("leftover_cleanup_socket", HELPER)
+        self.m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.m)
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        os.environ.pop("SUPERVISOR_SOCKET", None)
+        os.environ.pop("SUPERVISOR_TOKEN", None)
+        self.tmp.cleanup()
+
+    def test_reads_and_repairs_over_the_socket_without_a_token(self):
+        self.assertEqual(self.m._supervisor("/store/addons"), APPS["/store/addons"])
+        self.assertEqual(self.m._repair_images(), "done")
+        self.assertEqual(_Handler.seen, [("GET", "/store/addons", None), ("POST", "/supervisor/repair", None)])
+        self.assertNotIn("SUPERVISOR_TOKEN", HELPER.read_text())
+        self.assertNotIn("http://supervisor", HELPER.read_text())
+
+    def test_without_the_socket_nothing_is_called(self):
+        os.environ.pop("SUPERVISOR_SOCKET")
+        self.assertIsNone(self.m._supervisor("/addons"))
+        self.assertEqual(self.m._repair_images(), "skipped (no Supervisor access)")
+        self.assertEqual(_Handler.seen, [])
+
+    def test_a_dead_socket_is_no_supervisor(self):
+        os.environ["SUPERVISOR_SOCKET"] = os.path.join(self.tmp.name, "missing.sock")
+        self.assertIsNone(self.m._supervisor("/addons"))
+        self.assertTrue(self.m._repair_images().startswith("failed ("))
 
 
 if __name__ == "__main__":

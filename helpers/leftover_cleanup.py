@@ -29,13 +29,14 @@ Installed by the Raspberry Pi card.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import shutil
+import socket
 import time
 import sys
-import urllib.request
 from pathlib import Path
 
 CONFIG = Path(os.environ.get("HA_CONFIG_DIR", "/config"))
@@ -88,15 +89,43 @@ def _load(name: str) -> dict:
         return {}
 
 
-def _supervisor(path: str):
-    """GET from the Supervisor API (None when it can't be reached, e.g. outside Home Assistant OS)."""
-    token = os.environ.get("SUPERVISOR_TOKEN")
-    if not token:
+class _UnixConnection(http.client.HTTPConnection):
+    """HTTP over the Supervisor's Unix socket."""
+
+    def __init__(self, socket_path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+def _supervisor_request(method: str, path: str, timeout: float) -> tuple[int, bytes] | None:
+    """Call the Supervisor API over its Unix socket, the way Home Assistant asks for since 2026.12 (no token:
+    the socket is only reachable from inside the Home Assistant container). None when there is no Supervisor,
+    e.g. outside Home Assistant OS, or on an older Home Assistant without the socket."""
+    socket_path = os.environ.get("SUPERVISOR_SOCKET")
+    if not socket_path:
         return None
-    req = urllib.request.Request(f"http://supervisor{path}", headers={"Authorization": f"Bearer {token}"})
+    conn = _UnixConnection(socket_path, timeout)
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return json.loads(resp.read().decode("utf-8")).get("data")
+        conn.request(method, path)
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
+def _supervisor(path: str):
+    """GET from the Supervisor API (None when it can't be reached)."""
+    try:
+        got = _supervisor_request("GET", path, 20)
+        if got is None or got[0] != 200:
+            return None
+        return json.loads(got[1].decode("utf-8")).get("data")
     except Exception:  # noqa: BLE001 - no Supervisor: the app checks are skipped
         return None
 
@@ -296,15 +325,13 @@ def scan() -> dict:
 
 
 def _repair_images() -> str:
-    token = os.environ.get("SUPERVISOR_TOKEN")
-    if not token:
-        return "skipped (no Supervisor access)"
-    req = urllib.request.Request("http://supervisor/supervisor/repair", method="POST", headers={"Authorization": f"Bearer {token}"})
     try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            return "done" if resp.status == 200 else f"failed ({resp.status})"
+        got = _supervisor_request("POST", "/supervisor/repair", 45)
     except Exception as err:  # noqa: BLE001 - report any failure, never crash
         return f"failed ({err.__class__.__name__})"
+    if got is None:
+        return "skipped (no Supervisor access)"
+    return "done" if got[0] == 200 else f"failed ({got[0]})"
 
 
 def clean() -> dict:

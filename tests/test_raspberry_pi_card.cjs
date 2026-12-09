@@ -250,3 +250,25 @@ test('old backup copies are part of the leftover scan the card installs', () => 
   assert.match(py, /BACKUP_DAYS = 7/);
   assert.match(py, /MEDIA = Path/); assert.match(py, /SHARE = Path/);
 });
+
+test('leftover file messages open the list in the app, and what was deleted is kept with every path', () => {
+  const ph = full({ notify: { mobile_app_pixel: {} } }); ph.states = { ...ph.states, 'notify.pixel': { state: 'x', attributes: {} } };
+  const build = (extra) => get('cleanupScript')({ ...base, cleanup: ['file_leftovers'], notify: 'notify.pixel', ...extra }, ph);
+  const before = context.location;
+  context.location = { pathname: '/mesika-dashboard/it' };
+  try {
+    const s = build({});
+    const scanOnly = s.sequence.find((x) => /Leftover file scan only/.test(x.alias ?? ''));
+    const msg = JSON.stringify(scanOnly);
+    assert.ok(msg.includes('"url":"/mesika-dashboard/it?card=raspberry-pi-card&sheet=files"') && msg.includes('"clickAction"'), 'tapping opens the list on the Clean up button');
+    assert.ok(msg.includes('RPI_DELETE_LEFTOVERS'), 'the Delete button stays');
+    const cleanOnly = text(s.sequence.find((x) => /Delete the leftover files only/.test(x.alias ?? '')));
+    assert.ok(cleanOnly.includes('leftover_cleanup_deleted') && cleanOnly.includes('{{ cleaned.message }}'), 'what was deleted is kept');
+    assert.ok(cleanOnly.includes('sheet=files'));
+    context.location = { pathname: '/config/lovelace/dashboards' };
+    assert.ok(!text(build({})).includes('sheet=files'), 'never a link to a Settings page');
+  } finally { context.location = before; }
+  const d = get('deletedOf')({ message: 'Deleted 2 item(s), freed 1.4 MB.\n• custom_components/old\n• /media/frigate\nUnused app images: done.', created_at: '2026-12-09T13:00:00Z' });
+  assert.deepEqual(JSON.parse(JSON.stringify(d.paths)), ['/config/custom_components/old', '/media/frigate']);
+  assert.equal(get('deletedOf')({ message: 'Deleted 0 item(s), freed 0 MB.' }), undefined);
+});

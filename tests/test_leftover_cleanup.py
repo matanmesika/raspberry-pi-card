@@ -154,6 +154,46 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         return request, ("local", 0)
 
 
+class DeleteOne(unittest.TestCase):
+    """The card can delete one found item: it writes its path to leftover_cleanup_only.txt, then runs clean."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = pathlib.Path(self.tmp.name)
+        self.config = root / "config"
+        for d in (self.config / ".storage", self.config / "scripts"):
+            d.mkdir(parents=True)
+        os.environ.update(HA_CONFIG_DIR=str(self.config), HA_MEDIA_DIR=str(root / "media"), HA_SHARE_DIR=str(root / "share"))
+        spec = importlib.util.spec_from_file_location("leftover_cleanup_one", HELPER)
+        self.m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.m)
+        self.m._supervisor = APPS.get
+        self.repaired = []
+        self.m._repair_images = lambda: self.repaired.append(1) or "done"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_only_the_picked_item_is_deleted(self):
+        (self.config / "empty_a").mkdir()
+        (self.config / "empty_b").mkdir()
+        self.assertEqual({i["path"] for i in self.m.scan()["delete"]}, {"empty_a", "empty_b"})
+        self.m.ONLY.write_text("empty_b\n")
+        r = self.m.clean()
+        self.assertEqual(r["deleted"], ["empty_b"])
+        self.assertTrue((self.config / "empty_a").exists())
+        self.assertFalse(self.m.ONLY.exists(), "the pick is used once")
+        self.assertEqual(r["images"], "skipped")
+        self.assertEqual(self.repaired, [])
+        # A path that the scan did not find is never deleted, even when picked.
+        (self.config / "keep.yaml").write_text("x")
+        self.m.ONLY.write_text("keep.yaml\n")
+        self.assertEqual(self.m.clean()["deleted"], [])
+        self.assertTrue((self.config / "keep.yaml").exists())
+        # Without a pick, everything found is deleted as before.
+        self.assertEqual(self.m.clean()["deleted"], ["empty_a"])
+
+
 class SupervisorSocket(unittest.TestCase):
     """The Supervisor is called over its Unix socket without a token (the token over TCP ends in HA 2027.6)."""
 

@@ -39,7 +39,7 @@ Everything is found automatically. Add the card and it works.
 
 **Software pop-up:** Check for updates, the system versions, and every waiting update (system, apps, integrations, devices) with an Install button. A backup is taken first where the update offers one.
 
-**Pop-ups** sit on top of the card and never get bigger than it, and all open at the same place, with the title and Back button at the same height. Software and Scheduled cleanup are just big enough to show everything without scrolling; the lists (Leftover files, Health alerts, RAM) have one fixed size and scroll inside only when the list is longer. They take their surface and blur from your theme, have a Back button (Esc also closes them), and the page keeps scrolling while one is open.
+**Pop-ups** sit on top of the card and never get bigger than it, and sit in the middle of it. Software and Scheduled cleanup are just big enough to show everything without scrolling; the lists (Leftover files, Health alerts, RAM) have one fixed size and scroll inside only when the list is longer. They take their surface and blur from your theme, have a Back button (Esc also closes them), and the page keeps scrolling while one is open.
 
 **Theme:** colours, borders, radius and hover come from your theme. Set `--raspberry-accent` in a theme or card-mod to change the accent.
 

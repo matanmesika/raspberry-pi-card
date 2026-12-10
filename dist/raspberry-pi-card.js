@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.26.3';
+const CARD_VERSION = '1.26.4';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -642,17 +642,15 @@ const STYLE = `
   ha-card { position: relative; overflow: hidden; padding: 0; container-type: inline-size; font-family: var(--ha-font-family-body, inherit); }
   /* Pop-up (same as the author's other cards): sits on the card, never bigger than it, surface and blur from the theme,
      a Back button to leave, and the page keeps scrolling while it is open. */
-  .sheet-layer { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 6px; border-radius: var(--ha-card-border-radius, 24px); overflow: clip; }
-  /* Every pop-up starts at the same height on the card (its title in the same place), whatever its own height:
-     a fixed gap above it, which gives way when the card is too small. */
-  .sheet-layer::before { content: ''; flex: 0 1 60px; min-height: 0; }
+  .sheet-layer { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: stretch; justify-content: center; padding: 6px; border-radius: var(--ha-card-border-radius, 24px); overflow: clip; }
+  /* Every pop-up sits in the middle of the card, each at its own size. */
   .sheet-layer > .sheet { flex: 0 1 auto; }
   .sheet-backdrop { position: absolute; inset: 0; border: 0; border-radius: inherit; background: transparent; cursor: default; }
-  /* Pop-ups sit on the card and are never bigger than it. Software and Scheduled cleanup are just big enough to
+  /* Pop-ups are never bigger than the card. Software and Scheduled cleanup are just big enough to
      show everything without scrolling; the lists (Leftover files, Health alerts, RAM) have one fixed size, about the
      size of Scheduled cleanup (380px, or the card's height when the card is smaller), and scroll inside only when the list is longer. */
   .sheet { position: relative; width: 100%; max-height: 100%; display: flex; flex-direction: column; overflow: hidden; color: var(--rp-text); border-radius: var(--ha-card-border-radius, 24px); border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, rgba(127,127,127,.25)); background: var(--card-popup-background, var(--ha-dialog-surface-background, color-mix(in srgb, var(--card-background-color, #fff) 60%, transparent))); -webkit-backdrop-filter: var(--card-popup-backdrop-filter, var(--ha-dialog-surface-backdrop-filter, blur(10px) saturate(1.2))); backdrop-filter: var(--card-popup-backdrop-filter, var(--ha-dialog-surface-backdrop-filter, blur(10px) saturate(1.2))); box-shadow: var(--dialog-box-shadow, 0 12px 32px rgba(0,0,0,.3)); animation: rp-in .2s ease-out; }
-  @keyframes rp-in { from { transform: scale(.985); opacity: 0; } to { transform: none; opacity: 1; } }
+  @keyframes rp-in { from { opacity: 0; } to { opacity: 1; } } /* a fade only: nothing grows or moves after it appears */
   .sheet-host:is([data-sheet="files"], [data-sheet="health"], [data-sheet="ram"]) .sheet { height: min(100%, 380px); }
   .sheet header { display: flex; align-items: center; gap: 10px; padding: 10px 14px 6px; }
   .sheet h2 { margin: 0; font-size: 16px; font-weight: 600; }
@@ -1548,7 +1546,8 @@ class RaspberryPiCard extends HTMLElement {
       logo.dataset.src = logoSrc;
       logo.onload = () => { logo.hidden = false; badge.classList.add('logo'); badge.querySelector('ha-icon').hidden = true; };
       logo.onerror = () => { logo.hidden = true; badge.classList.remove('logo'); badge.querySelector('ha-icon').hidden = false; };
-      if (logoSrc) logo.src = logoSrc; else logo.onerror();
+      // The logo is built into the card, so it is shown at once (not a frame later, when it has decoded).
+      if (logoSrc) { logo.src = logoSrc; logo.onload(); } else logo.onerror();
     }
     // Power status pill: OK / Under-voltage.
     const power = this._s(c.power);
@@ -1559,7 +1558,8 @@ class RaspberryPiCard extends HTMLElement {
     // Board photo.
     const src = boardImage(info.board, dark);
     const photo = root.querySelector('.board img');
-    if (src && photo.dataset.src !== src) { photo.dataset.src = src; photo.src = src; }
+    // The photo is built into the card too: shown at once, the icon only if it fails to load.
+    if (src && photo.dataset.src !== src) { photo.dataset.src = src; photo.src = src; photo.hidden = false; root.querySelector('.board ha-icon').hidden = true; }
     // The icon stands in only when this board has no photo (known once the hardware info is in) or the photo failed.
     if (!src) { photo.hidden = true; root.querySelector('.board ha-icon').hidden = !this._infoLive; }
     // Gauges.
@@ -1842,12 +1842,13 @@ console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background
   const LABEL = new WeakMap();
   const isLabel = (el) => {
     let v = LABEL.get(el);
-    if (v === undefined) { v = getComputedStyle(el).textOverflow === 'ellipsis'; LABEL.set(el, v); }
+    if (v === undefined) { const t = getComputedStyle(el).textOverflow; v = t === 'ellipsis'; if (t) LABEL.set(el, v); } // not kept while the card is off the page (no style yet)
     return v;
   };
   // s: { sizes, bases, outliers } per card. Only groups that are new or have a label cut are measured again,
   // so a redraw that changes a few values costs one layout, not a few per group.
   const fit = (root, s) => {
+    if (!root.host?.isConnected) return; // a late frame after the card left the page measures nothing
     const groups = new Map();
     for (const el of root.querySelectorAll('*')) {
       if (el.style.fontSize && el.dataset.fit === undefined) continue;
@@ -1955,6 +1956,15 @@ console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background
     if (!root.__deviceLink) { root.__deviceLink = true; root.addEventListener('click', (ev) => openDevice(card, ev)); }
     return true;
   };
+  // The browser reads a card's connectedCallback once, when the card is defined, so the wrap below does not reach
+  // cards on the dashboard; the first hass does. Home Assistant hands it over before the card is on the page, so
+  // the card is looked at again every frame until it is (at most ~2 s): the labels are fitted before the first draw.
+  const whenOn = (card, n = 0) => {
+    if (card.__shared || card.__sharedWait && n === 0) return;
+    card.__sharedWait = true;
+    if ((card.isConnected && setup(card)) || n > 120 || typeof requestAnimationFrame !== 'function') { card.__sharedWait = false; return; }
+    requestAnimationFrame(() => { card.__sharedWait = false; whenOn(card, n + 1); });
+  };
   const patch = (C) => {
     if (!C || C.prototype.__sharedLook) return;
     C.prototype.__sharedLook = true;
@@ -1976,7 +1986,7 @@ console.info(`%c RASPBERRY-PI-CARD %c v${CARD_VERSION} `, 'color:#fff;background
     if (hassDesc?.set) {
       Object.defineProperty(C.prototype, 'hass', {
         ...hassDesc,
-        set(value) { hassDesc.set.call(this, value); if (!this.__shared && this.isConnected) setup(this); },
+        set(value) { hassDesc.set.call(this, value); if (!this.__shared) whenOn(this); },
       });
     }
   };

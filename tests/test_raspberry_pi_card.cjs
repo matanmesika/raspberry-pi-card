@@ -49,7 +49,7 @@ test('the cleanup script only uses what the system has', () => {
   const script = get('cleanupScript')({ cleanup: ['database', 'system_log', 'camera_clips', 'tuya_restore', 'file_leftovers', 'ram_apps'], ram_apps: ['core_x'] }, hass);
   const text = JSON.stringify(script);
   assert.ok(text.includes('recorder.purge'));
-  assert.ok(text.includes('shell_command.camera_clips_cleanup'));
+  assert.ok(!text.includes('shell_command.camera_clips_cleanup'));
   assert.ok(!text.includes('tuya_local_custom_sync'), 'Tuya command is not loaded: no Tuya step');
   assert.ok(!text.includes('leftover_scan'), 'leftover commands are not loaded: no leftover step');
   assert.equal(script.mode, 'queued');
@@ -75,10 +75,6 @@ test('alerts and the schedule go into one automation part each, with the chosen 
   assert.equal(JSON.stringify(cleanup.triggers.map((t) => [t.at, t.weekday])), JSON.stringify([['03:30:00', ['fri']]]));
 });
 
-test('the leftover helper commands are added only when missing', () => {
-  const helpers = get('HELPERS');
-  assert.equal(JSON.stringify(helpers.map((h) => h.key)), JSON.stringify(['tuya_restore', 'camera_clips', 'file_leftovers']));
-});
 
 test('Free up RAM picks the apps nothing depends on, from what the system reports (no list)', () => {
   const spareApp = get('spareApp');
@@ -100,28 +96,8 @@ const full = (extra = {}) => ({
 const base = { cleanup_script: 'script.raspberry_pi_cleanup', cleanup: ['database', 'tuya_restore', 'file_leftovers'] };
 const ids = (p) => JSON.parse(JSON.stringify(p.triggers.map((t) => t.id)));
 
-test('events: Tuya Local after a start and after its update, leftovers after a removal, the Delete button when asking', () => {
-  const p = get('healthParts')(base, 'events', full());
-  assert.deepEqual(ids(p), ['rpi_ev_tuya_start', 'rpi_ev_tuya_update', 'rpi_ev_removed', 'rpi_ev_files_delete']);
-  assert.equal(p.triggers[1].entity_id, 'update.tuya_local_update');
-  assert.equal(p.triggers[3].event_data.action, 'RPI_DELETE_LEFTOVERS');
-  const removed = p.branch.sequence[0].choose.find((x) => x.conditions[0].id === 'rpi_ev_removed');
-  assert.equal(removed.sequence[0].target.entity_id, 'script.raspberry_pi_leftover_wait', 'a removal (re)starts the wait script');
-});
 
-test('events: the update entity is found whatever it is called (HACS or the Marketplace), and is optional', () => {
-  const h = full(); delete h.entities['update.tuya_local_update'];
-  h.entities['update.tuya_local_hacs'] = { entity_id: 'update.tuya_local_hacs', platform: 'hacs' };
-  assert.equal(get('healthParts')(base, 'events', h).triggers[1].entity_id, 'update.tuya_local_hacs');
-  delete h.entities['update.tuya_local_hacs'];
-  assert.deepEqual(ids(get('healthParts')(base, 'events', h)), ['rpi_ev_tuya_start', 'rpi_ev_removed', 'rpi_ev_files_delete']);
-});
 
-test('events: nothing for options that are not ticked or commands this system does not have', () => {
-  assert.deepEqual(ids(get('healthParts')({ ...base, cleanup: ['database'] }, 'events', full())), []);
-  assert.deepEqual(ids(get('healthParts')(base, 'events', hass)), [], 'no shell commands loaded');
-  assert.deepEqual(ids(get('healthParts')({ ...base, leftover_files: 'auto' }, 'events', full())), ['rpi_ev_tuya_start', 'rpi_ev_tuya_update', 'rpi_ev_removed'], 'auto: no Delete button');
-});
 
 test('the three parts replace only themselves in the automation', () => {
   const c = { ...get('detectSensors')(hass), ...base, cleanup_schedules: [{ days: ['fri'], time: '03:30', enabled: true }] };
@@ -140,46 +116,14 @@ test('the three parts replace only themselves in the automation', () => {
 const text = (o) => JSON.stringify(o);
 const weeklyFiles = (s) => s.sequence.find((x) => /^Removed apps/.test(x.alias ?? ''));
 
-test('leftover files, ask (the default): the scheduled cleanup scans and asks, deleting only on the Delete button', () => {
-  const s = get('cleanupScript')(base, full({ notify: { mobile_app_pixel: {} } }));
-  assert.ok(!text(weeklyFiles(s)).includes('shell_command.leftover_clean'), 'the scheduled run never deletes');
-  assert.ok(!text(weeklyFiles(s)).includes('"stop"'), 'a failed scan does not stop the rest of the cleanup');
-  const del = s.sequence.find((x) => /Delete the leftover files only/.test(x.alias ?? ''));
-  assert.ok(text(del).includes('shell_command.leftover_clean'));
-  for (const o of ['tuya', 'files_scan', 'files_clean']) assert.ok(text(s.sequence.slice(0, 4)).includes(`== '${o}'`), o);
-});
 
-test('leftover files, auto: the scheduled cleanup deletes by itself', () => {
-  const s = get('cleanupScript')({ ...base, leftover_files: 'auto' }, full());
-  assert.ok(text(weeklyFiles(s)).includes('shell_command.leftover_clean'));
-});
 
-test('the Delete button goes to a phone that can show it; anyone else is sent to the card', () => {
-  const ph = full({ notify: { mobile_app_pixel: {} } }); ph.states = { ...ph.states, 'notify.pixel': { state: 'x', attributes: {} } };
-  const withPhone = text(get('cleanupScript')({ ...base, notify: 'notify.pixel' }, ph));
-  assert.ok(withPhone.includes('notify.mobile_app_pixel') && withPhone.includes('RPI_DELETE_LEFTOVERS'));
-  const otherNotify = text(get('cleanupScript')({ ...base, notify: 'notify.telegram' }, full()));
-  assert.ok(!otherNotify.includes('RPI_DELETE_LEFTOVERS') && otherNotify.includes('Delete all'));
-  const none = text(get('cleanupScript')(base, full()));
-  assert.ok(none.includes('persistent_notification.create') && none.includes('Delete all'));
-  // A phone renamed in Home Assistant: found through its device name.
-  const h = full({ notify: { mobile_app_matans_iphone: {} }, entities: { 'notify.phone': { entity_id: 'notify.phone', platform: 'mobile_app', device_id: 'd1' } } });
-  h.devices = { d1: { name: "Matan's iPhone" } }; h.states = { ...h.states, 'notify.phone': { state: 'x', attributes: {} } };
-  assert.equal(get('actionNotify')({ notify: 'notify.phone' }, h), 'mobile_app_matans_iphone');
-});
 
 test('nothing ticked still writes a script that says so', () => {
   const s = get('cleanupScript')({ cleanup: [] }, full());
   assert.equal(s.sequence.at(-1).alias, 'Nothing chosen');
 });
 
-test('Tuya Local: every config the devices use by default, only your folder when chosen', () => {
-  const step = (c) => get('cleanupScript')({ ...base, ...c }, full()).sequence.find((x) => /Tuya Local only/.test(x.alias ?? '')).then[1];
-  assert.equal(step({}).data.scope, '');
-  assert.equal(step({ tuya_restore_scope: 'folder' }).data.scope, '--folder-only');
-  assert.match(get('HELPERS')[0].commands.tuya_local_custom_sync, /\{\{ scope \| default\(''\) \}\}/);
-  for (const k of ['tuya', 'leftover']) assert.ok(get('HELPER_FILES')[k].includes(get('HELPER_MARK')), `${k}: marked, so the card can bring it up to date`);
-});
 
 test('the automation and the scripts are named "System - …" and what they do, and keep a name you chose', () => {
   const name = get('ownAlias'), mine = get('cardAlias');
@@ -193,21 +137,6 @@ test('the automation and the scripts are named "System - …" and what they do, 
   assert.ok(mine('Raspberry Pi 5 - Maintenance & Monitor & Notifications'), 'the old board name is renamed');
 });
 
-test('opening the card renames what it made before to "System - …" and keeps names of your own', async () => {
-  const store = {
-    'config/automation/config/raspberry_pi_health': { alias: 'Raspberry Pi 5 - Maintenance & Monitor & Notifications', triggers: [{ id: 'rpi_temp_high' }, { id: 'rpi_weekly_cleanup' }, { id: 'rpi_ev_removed' }] },
-    'config/script/config/raspberry_pi_leftover_wait': { alias: 'Raspberry Pi 5 - Leftover Check', sequence: [] },
-  };
-  const posted = {};
-  const h = { callApi: async (m, url, body) => { if (m === 'GET') { if (!store[url]) throw new Error('404'); return JSON.parse(JSON.stringify(store[url])); } posted[url] = body; } };
-  await get('renameOwn')(h, {});
-  assert.equal(posted['config/automation/config/raspberry_pi_health'].alias, 'System - Maintenance & Monitor & Notifications');
-  assert.equal(posted['config/script/config/raspberry_pi_leftover_wait'].alias, 'System - Leftover Check');
-  store['config/automation/config/raspberry_pi_health'].alias = 'My own name';
-  delete posted['config/automation/config/raspberry_pi_health'];
-  await get('renameOwn')(h, {});
-  assert.equal(posted['config/automation/config/raspberry_pi_health'], undefined, 'your own name is kept');
-});
 
 test('messages go to every target chosen: phones, notify services, all phones or Home Assistant notifications', () => {
   const h = { ...full({ notify: { mobile_app_a: {}, telegram: {} } }) };
@@ -224,51 +153,35 @@ test('messages go to every target chosen: phones, notify services, all phones or
   assert.ok(JSON.stringify(alerts).includes('notify.b'), 'alerts go to all of them');
 });
 
-test('the full cleanup sends one message when it starts and one when it ends, and its steps stay quiet', () => {
-  const ph = full({ notify: { mobile_app_pixel: {} } }); ph.states = { ...ph.states, 'notify.pixel': { state: 'x', attributes: {} } };
-  const s = get('cleanupScript')({ ...base, cleanup: ['database', 'system_log', 'camera_clips', 'tuya_restore', 'file_leftovers', 'leftovers'], notify: 'notify.pixel' }, ph);
-  const startAt = s.sequence.findIndex((x) => /^Start:/.test(x.alias ?? ''));
-  const start = s.sequence[startAt + 1], end = s.sequence.at(-1);
-  assert.ok(startAt > 0 && /^End:/.test(end.alias));
-  assert.match(text(start), /The system cleanup started.\\nSteps: Database · System log · Camera videos · Tuya Local · Leftover files · Leftover entities/);
-  const msg = end.sequence[0].data.message;
-  assert.equal(msg.split('\n').length, 2, 'a sentence, then the results on one line');
-  assert.ok(msg.includes('Videos deleted') && msg.includes('Files to delete') && msg.includes("join(' · ')"));
-  assert.equal(start.sequence[0].data.data.tag, end.sequence[0].data.data.tag, 'the end replaces the start on the phone');
-  assert.ok(text(end).includes('RPI_DELETE_LEFTOVERS'), 'the Delete button rides on the summary');
-  // The steps of the full run send nothing of their own; only the summary talks.
-  const mid = text(s.sequence.slice(startAt + 2, -1));
-  assert.ok(!mid.includes('notify.mobile_app_pixel'), 'no message in the middle');
-  // Single jobs still tell their own result.
-  const single = text(s.sequence.find((x) => /Leftover file scan only/.test(x.alias ?? '')));
-  assert.ok(single.includes('notify.mobile_app_pixel'));
-});
 
-test('old backup copies are part of the leftover scan the card installs', () => {
-  const py = fs.readFileSync(path.join(__dirname, '../helpers/leftover_cleanup.py'), 'utf8');
-  assert.equal(get('HELPER_FILES').leftover, py, 'the card carries the same helper as the repo');
-  assert.match(py, /BACKUP_DAYS = 7/);
-  assert.match(py, /MEDIA = Path/); assert.match(py, /SHARE = Path/);
-});
 
-test('leftover file messages open the list in the app, and what was deleted is kept with every path', () => {
-  const ph = full({ notify: { mobile_app_pixel: {} } }); ph.states = { ...ph.states, 'notify.pixel': { state: 'x', attributes: {} } };
-  const build = (extra) => get('cleanupScript')({ ...base, cleanup: ['file_leftovers'], notify: 'notify.pixel', ...extra }, ph);
-  const before = context.location;
-  context.location = { pathname: '/mesika-dashboard/it' };
-  try {
-    const s = build({});
-    const scanOnly = s.sequence.find((x) => /Leftover file scan only/.test(x.alias ?? ''));
-    const msg = JSON.stringify(scanOnly);
-    assert.ok(msg.includes('"url":"/mesika-dashboard/it?card=raspberry-pi-card&sheet=files"') && msg.includes('"clickAction"'), 'tapping opens the list on the Clean up button');
-    assert.ok(msg.includes('RPI_DELETE_LEFTOVERS'), 'the Delete button stays');
-    const cleanOnly = text(s.sequence.find((x) => /Delete the leftover files only/.test(x.alias ?? '')));
-    assert.ok(cleanOnly.includes('leftover_cleanup_deleted') && cleanOnly.includes('{{ cleaned.message }}'), 'what was deleted is kept');
-    assert.ok(cleanOnly.includes('sheet=files'));
-    context.location = { pathname: '/config/lovelace/dashboards' };
-    assert.ok(!text(build({})).includes('sheet=files'), 'never a link to a Settings page');
-  } finally { context.location = before; }
-  const d = get('deletedOf')({ message: 'Deleted 2 item(s), freed 1.4 MB.\n• custom_components/old\n• /media/frigate\nUnused app images: done.', created_at: '2026-12-09T13:00:00Z' });
-  assert.deepEqual(JSON.parse(JSON.stringify(d.paths)), ['/config/custom_components/old', '/media/frigate']);
-  assert.equal(get('deletedOf')({ message: 'Deleted 0 item(s), freed 0 MB.' }), undefined);
+
+test('legacy file options never create shell-command calls or deletion triggers', () => {
+  for (const mode of ['auto','ask']) {
+    const c = { ...base, cleanup: ['camera_clips','file_leftovers','tuya_restore','database'], leftover_files: mode };
+    const script = get('cleanupScript')(c, full());
+    assert.doesNotMatch(text(script), /shell_command|RPI_DELETE_LEFTOVERS/);
+    assert.deepEqual(ids(get('healthParts')(c, 'events', full())), []);
+    assert.match(text(script), /Retired operation/);
+  }
+});
+test('file editor access and whole-dashboard save are absent', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../dist/raspberry-pi-card.js'), 'utf8');
+  assert.doesNotMatch(src, /ingress_session|lovelace\/config\/save|fileEditor|installHelpers/);
+});
+test('setup never reads or writes unrelated automations', async () => {
+  const calls = [];
+  const h = { ...full(), callApi: async (verb, url, body) => { calls.push({verb,url,body}); if (verb === 'GET') throw Error('not found'); }, callWS: async (msg) => { calls.push(msg); return { automation: ['automation.unrelated'] }; } };
+  await get('setupMaintenance')(h, {cleanup:['database','camera_clips','file_leftovers'], cleanup_schedules:[{days:['fri'],time:'03:30'}]});
+  assert.ok(calls.some(x=>x.verb==='POST' && x.url==='config/automation/config/raspberry_pi_health'));
+  assert.ok(!calls.some(x=>x.type==='search/related' || String(x.url).includes('unrelated')));
+  assert.doesNotMatch(text(calls), /shell_command|RPI_DELETE_LEFTOVERS/);
+});
+test('RAM bulk stop only includes explicitly selected eligible apps', () => {
+  const card = new (elements.get('raspberry-pi-card'))();
+  card._apps = [{slug:'a',spare:true},{slug:'b',spare:true},{slug:'c',spare:false}];
+  card._c = {};
+  assert.equal(card._spareApps().length,0);
+  card._c = {ram_apps:['b','c']};
+  assert.deepEqual(card._spareApps().map(a=>a.slug),['b']);
 });

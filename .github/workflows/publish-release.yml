@@ -1,0 +1,50 @@
+name: Publish verified card release
+on:
+  push:
+    branches: [main]
+    paths: ['.release/v*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate version and tests
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('fs').readFileSync('dist/raspberry-pi-card.js','utf8').match(/const CARD_VERSION = '([^']+)'/)[1]")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          test "$(cat ".release/$tag")" = "APPROVED_$tag"
+          test -f "docs/releases/$tag.md"
+          git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA" -- .release | grep -Fx ".release/$tag"
+          node --check dist/raspberry-pi-card.js
+          node --test tests/test_raspberry_pi_card.cjs
+      - uses: hacs/action@main
+        with:
+          category: plugin
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('fs').readFileSync('dist/raspberry-pi-card.js','utf8').match(/const CARD_VERSION = '([^']+)'/)[1]")
+          tag="v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Raspberry Pi Card $tag" --notes-file "docs/releases/$tag.md" --latest dist/raspberry-pi-card.js

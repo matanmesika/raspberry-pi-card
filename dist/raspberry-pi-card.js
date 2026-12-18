@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '1.26.4';
+const CARD_VERSION = '2.0.0';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -250,26 +250,6 @@ const healthParts = (c, kind, hass) => {
     // One time trigger per schedule that is on (the ids end with weekly_cleanup, so they stay with the cleanup part).
     cleanupSchedules(a).filter((x) => x.enabled && x.days.length).forEach((x, i) => triggers.push({ trigger: 'time', at: `${x.time}:00`, weekday: x.days, id: `${TAG}${i ? `s${i + 1}_` : ''}weekly_cleanup` }));
     if (triggers.length) cases.push({ conditions: [{ condition: 'trigger', id: triggers.map((x) => x.id) }], sequence: [{ action: 'script.turn_on', target: { entity_id: c.cleanup_script }, data: { variables: { weekly: true } } }] });
-  } else if (kind === 'events' && c.cleanup_script) {
-    const want = Array.isArray(c.cleanup) ? c.cleanup : DEFAULT_CLEANUP;
-    const can = (s) => !hass || !!hass.services?.shell_command?.[s];
-    const run = (only, extra) => ({ action: 'script.turn_on', target: { entity_id: c.cleanup_script }, data: { variables: { only, ...extra } } });
-    if (want.includes('tuya_restore') && can('tuya_local_custom_sync')) {
-      // After a start (a device whose config was missing failed to set up) and right after a Tuya Local update.
-      triggers.push({ trigger: 'homeassistant', event: 'start', id: `${TAG}ev_tuya_start` });
-      on('ev_tuya_start', [run('tuya', { wait: 20 })]);
-      const upd = tuyaUpdateEntity(hass);
-      if (upd) { triggers.push({ trigger: 'state', entity_id: upd, attribute: 'installed_version', id: `${TAG}ev_tuya_update` }); on('ev_tuya_update', [run('tuya', { wait: 20 })]); }
-    }
-    if (want.includes('file_leftovers') && can('leftover_scan') && can('leftover_clean')) {
-      // Every removal starts the wait script again, so a burst of removals scans once, 15 minutes after the last one.
-      triggers.push({ trigger: 'event', event_type: 'entity_registry_updated', event_data: { action: 'remove' }, id: `${TAG}ev_removed` });
-      on('ev_removed', [{ action: 'script.turn_on', target: { entity_id: `script.${SETUP_IDS.wait}` } }]);
-      if (leftoverMode(c) === 'ask') {
-        triggers.push({ trigger: 'event', event_type: 'mobile_app_notification_action', event_data: { action: LEFTOVER_ACTION }, id: `${TAG}ev_files_delete` });
-        on('ev_files_delete', [run('files_clean')]);
-      }
-    }
   }
   return { triggers, branch: { alias: BRANCH[kind], conditions: [{ condition: 'trigger', id: triggers.map((x) => x.id) }], sequence: [{ choose: cases }] } };
 };
@@ -320,31 +300,24 @@ const setupMaintenance = async (hass, config) => {
   const c = { ...detectSensors(hass), ...config };
   // Who gets the messages: the ones chosen in the card (removed ones are skipped); none yet: the phone of whoever sets it up.
   if (![].concat(c.notify ?? []).filter(Boolean).length) { const p = myPhone(hass); if (p) c.notify = [p]; }
-  if (!Array.isArray(c.cleanup)) c.cleanup = defaultCleanup(hass);
+  c.cleanup = (Array.isArray(c.cleanup) ? c.cleanup : defaultCleanup(hass)).filter((k) => CLEANUP.some((o) => o.value === k));
   const out = { ...config, cleanup: c.cleanup, ...(c.notify ? { notify: c.notify } : {}) };
-  const idOf = (entityId) => hass.states[entityId]?.attributes?.id;
-  // The cleanup script is the card's own, written from the options the user picked.
-  await hass.callApi('POST', `config/script/config/${SETUP_IDS.script}`, cleanupScript(c, hass));
+  // Check the ownership marker before changing a pre-existing script or automation.
+  const scriptUrl = `config/script/config/${SETUP_IDS.script}`;
+  const autoUrl = `config/automation/config/${SETUP_IDS.automation}`;
+  const oldScript = await hass.callApi('GET', scriptUrl).catch(() => undefined);
+  const oldAuto = await hass.callApi('GET', autoUrl).catch(() => undefined);
+  if (oldScript && !String(oldScript.description ?? '').startsWith('Made by the Raspberry Pi card')) throw new Error('Cleanup script ID is already used by another script.');
+  if (oldAuto && !String(oldAuto.description ?? '').startsWith('Made by the Raspberry Pi card:')) throw new Error('Automation ID is already used by another automation.');
+  const script = cleanupScript(c, hass);
+  if (oldScript?.alias) script.alias = oldScript.alias;
+  await hass.callApi('POST', scriptUrl, script);
   out.cleanup_script = c.cleanup_script = `script.${SETUP_IDS.script}`;
   if ((Array.isArray(c.cleanup) ? c.cleanup : DEFAULT_CLEANUP).includes('backups')) {
     try { await hass.callWS({ type: 'backup/config/update', retention: { copies: Number(c.keep_backups ?? 3), days: null } }); } catch (e) { /* no backup integration */ }
   }
   // Everything the card schedules lives in one automation of its own ("System - Raspberry Pi").
-  // Its parts are taken out of any other automation that still has them (picked before, or added by hand), so nothing runs twice.
-  const own0 = await findOwn(hass);
-  const others = new Set();
-  for (const id of [c.cleanup_script, c.cpu_temperature, c.power, c.disk_usage, c.ram].filter(Boolean)) {
-    try { ((await hass.callWS({ type: 'search/related', item_type: id.startsWith('script.') ? 'script' : 'entity', item_id: id })).automation ?? []).forEach((a) => others.add(a)); } catch (e) { /* search not available */ }
-  }
-  others.delete(own0);
-  for (const other of others) {
-    const oid = idOf(other);
-    const cfg = oid && oid !== SETUP_IDS.automation && await hass.callApi('GET', `config/automation/config/${oid}`).catch(() => undefined);
-    if (!cfg) continue;
-    const left = KINDS.reduce((a, k) => mergeParts(a, { triggers: [] }, k), cfg);
-    if (JSON.stringify(left.triggers) === JSON.stringify(cfg.triggers ?? cfg.trigger ?? [])) continue; // it doesn't have the card's parts
-    await hass.callApi('POST', `config/automation/config/${oid}`, left);
-  }
+  // Never read or modify unrelated automations.
   let own, had = false;
   try { own = await hass.callApi('GET', `config/automation/config/${SETUP_IDS.automation}`); had = true; } catch (e) { own = { triggers: [], conditions: [], actions: [], mode: 'queued', max: 10 }; }
   own.description = 'Made by the Raspberry Pi card: the Raspberry Pi health alerts, the scheduled cleanup and what reacts to the system (Tuya Local configs after a start or an update, leftover files after something is removed). Change them in the card, not here.';
@@ -359,8 +332,7 @@ const setupMaintenance = async (hass, config) => {
   own.max_exceeded = 'silent';
   // The wait script exists only while a removal trigger uses it.
   const waitId = `config/script/config/${SETUP_IDS.wait}`;
-  if (events.triggers.some((x) => x.id === `${TAG}ev_removed`)) await hass.callApi('POST', waitId, leftoverWaitScript(c));
-  else await hass.callApi('DELETE', waitId).catch(() => {});
+  // Legacy wait script is left untouched; the card's owned automation no longer calls it.
   if (own.triggers.length) await hass.callApi('POST', `config/automation/config/${SETUP_IDS.automation}`, own);
   else if (had) await hass.callApi('DELETE', `config/automation/config/${SETUP_IDS.automation}`);
   return out;
@@ -371,11 +343,12 @@ const teardownMaintenance = async (hass, config) => {
   for (const id of [SETUP_IDS.automation]) {
     let current;
     try { current = await hass.callApi('GET', `config/automation/config/${id}`); } catch (e) { continue; }
+    if (!String(current.description ?? '').startsWith('Made by the Raspberry Pi card:')) continue;
     const left = KINDS.reduce((a, k) => mergeParts(a, { triggers: [] }, k), current);
     if (id === SETUP_IDS.automation && !left.triggers.length) await hass.callApi('DELETE', `config/automation/config/${id}`);
     else if (JSON.stringify(left.triggers) !== JSON.stringify(current.triggers ?? current.trigger ?? [])) await hass.callApi('POST', `config/automation/config/${id}`, left);
   }
-  await hass.callApi('DELETE', `config/script/config/${SETUP_IDS.wait}`).catch(() => {});
+
   return { ...config };
 };
 
@@ -389,134 +362,21 @@ const SECTIONS = [
 const CLEANUP = [
   // For every system.
   { value: 'database', short: 'Database', label: 'System · Compact the database (history beyond the recorder retention)' },
-  { value: 'leftovers', short: 'Leftover entities', label: 'System · Leftover entities: disable the ones their integration no longer provides (nothing is deleted)' },
+  { value: 'leftovers', short: 'Leftover entities', label: 'System · Leftover entities: report entities their integration no longer provides (nothing is deleted)' },
   { value: 'backups', short: 'Backups', label: 'System · Old backups: keep only the newest automatic backups' },
   { value: 'system_log', short: 'Log', label: 'System · Clear the system log' },
-  // Shown only when the system has the thing (found automatically). Ticking one adds what it needs (scripts, shell commands).
-  { value: 'tuya_restore', short: 'Tuya Local configs', label: 'Tuya Local · Put back your own device configs when an update removed them (also at every start and right after a Tuya Local update)', needs: (h) => Object.values(h.entities ?? {}).some((e) => e.platform === 'tuya_local') },
-  { value: 'camera_clips', short: 'Camera videos', label: 'Cameras · Delete saved camera videos (any camera, /media) older than the hours set below', needs: (h) => Object.keys(h.states ?? {}).some((e) => e.startsWith('camera.')) },
-  { value: 'file_leftovers', short: 'Removed apps & integrations', label: 'Removed apps & integrations · Find their leftover files (also 15 minutes after something is removed) and delete them, after asking or by themselves (set below)', needs: () => true },
 ];
 const cleanupOptions = (hass) => CLEANUP.filter((o) => !o.needs || o.needs(hass)).map(({ value, label }) => ({ value, label }));
 const DEFAULT_CLEANUP = ['database', 'leftovers'];
 /** What a new setup starts with: the basics, plus putting back the Tuya Local configs when this system has them. */
-const defaultCleanup = (hass) => [...DEFAULT_CLEANUP, ...CLEANUP.filter((o) => o.value === 'tuya_restore' && o.needs(hass)).map((o) => o.value)];
+const defaultCleanup = () => [...DEFAULT_CLEANUP];
 /** Leftovers: restored entities ("not provided") whose integration is loaded but no longer has them.
  *  MQTT is left out: its entities come back by themselves once the device publishes again. */
 const LEFTOVER_TEMPLATE = "{% set ns = namespace(l=[]) %}{% for s in states if s.attributes.restored is defined and s.attributes.restored %}{% set e = config_entry_id(s.entity_id) %}{% if e and (config_entry_attr(e, 'state') | string) in ['loaded', 'ConfigEntryState.LOADED'] and config_entry_attr(e, 'domain') != 'mqtt' %}{% set ns.l = ns.l + [s.entity_id] %}{% endif %}{% endfor %}{{ ns.l }}";
-/** What some cleanup options need on the system: a script file and shell commands in configuration.yaml.
- *  The card adds them through the File editor app (only what is missing, never overwriting). */
-const HELPER_FILES = { tuya: "#!/usr/bin/env python3\n\"\"\"Put Tuya Local device configs back after a Tuya Local update.\n\nTuya Local updates replace custom_components/tuya_local, so a device config that\nis not part of the new release disappears and the device stops working.\n\nTwo sources are used to put configs back:\n  - Your own folder (/config/tuya_local_custom, or the folder given as an\n    argument): configs you keep there yourself. They are never changed here.\n  - The devices set up in Tuya Local (default): every run keeps a copy of the\n    config each set-up device uses, in the hidden .in_use folder inside your\n    folder. Pass --folder-only to use your own folder alone.\n\nA config is copied back only when the integration has no file with that name, so\nonce a Tuya Local release includes the device, the released version is used.\nWhen both sources have a config, yours is used.\n\nAfter a restore, the Tuya Local entries that use a restored config are reloaded.\nA device whose config was missing at startup fails to set up and has no\nentities, so the entries are matched by the config name Tuya Local stores in\neach entry (\"type\").\n\n  tuya_local_custom_sync.py [folder] [--folder-only]\n\nPrints JSON: {\"tuya\": [...files], \"entries\": [...entry ids],\n              \"devices\": [...entry titles], \"saved\": [...files], \"errors\": [...]}.\nInstalled by the Raspberry Pi card.\n\"\"\"\n\nimport filecmp\nimport json\nimport os\nimport pathlib\nimport shutil\nimport sys\n\nCONFIG = pathlib.Path(os.environ.get(\"HA_CONFIG_DIR\", \"/config\"))\nARGS = [a for a in sys.argv[1:] if a.strip()]\nFOLDER_ONLY = \"--folder-only\" in ARGS\nFOLDERS = [a for a in ARGS if not a.startswith(\"--\")]\nTUYA_SRC = pathlib.Path(FOLDERS[0]) if FOLDERS else CONFIG / \"tuya_local_custom\"\nif not TUYA_SRC.is_absolute():\n    TUYA_SRC = CONFIG / TUYA_SRC\nIN_USE = TUYA_SRC / \".in_use\"\nTUYA_DST = CONFIG / \"custom_components/tuya_local/devices\"\nENTRIES_FILE = CONFIG / \".storage/core.config_entries\"\n\nresult = {\"tuya\": [], \"entries\": [], \"devices\": [], \"saved\": [], \"errors\": []}\n\n\ndef tuya_entries() -> list:\n    \"\"\"The Tuya Local entries and the config name (\"type\") each one uses.\"\"\"\n    try:\n        entries = json.loads(ENTRIES_FILE.read_text(encoding=\"utf-8\"))[\"data\"][\"entries\"]\n    except (OSError, ValueError, KeyError) as err:\n        result[\"errors\"].append(f\"config entries: {err}\")\n        return []\n    out = []\n    for entry in entries:\n        if entry.get(\"domain\") != \"tuya_local\":\n            continue\n        kind = (entry.get(\"data\") or {}).get(\"type\") or (entry.get(\"options\") or {}).get(\"type\")\n        if kind:\n            out.append((entry, str(kind)))\n    return out\n\n\ndef copy(src: pathlib.Path, dst: pathlib.Path) -> bool:\n    try:\n        dst.parent.mkdir(parents=True, exist_ok=True)\n        shutil.copy2(src, dst)\n        return True\n    except OSError as err:\n        result[\"errors\"].append(f\"{src.name}: {err}\")\n        return False\n\n\nentries = tuya_entries()\nin_use = {kind for _entry, kind in entries}\nrestored = set()\n\nif TUYA_DST.is_dir():\n    # 1. Keep a copy of the config every set-up device uses (only when it changed).\n    if not FOLDER_ONLY:\n        for kind in sorted(in_use):\n            src = TUYA_DST / f\"{kind}.yaml\"\n            dst = IN_USE / f\"{kind}.yaml\"\n            if src.is_file() and not (dst.is_file() and filecmp.cmp(src, dst, shallow=False)):\n                if copy(src, dst):\n                    result[\"saved\"].append(src.name)\n\n    # 2. Put back what is missing: your own configs first, then the copies of the ones in use.\n    sources = [TUYA_SRC] + ([] if FOLDER_ONLY else [IN_USE])\n    for folder in sources:\n        if not folder.is_dir():\n            continue\n        for src in sorted(folder.glob(\"*.yaml\")):\n            if src.stem in restored:\n                continue\n            if folder == IN_USE and src.stem not in in_use:\n                continue  # a device that was removed: its old config is not needed\n            dst = TUYA_DST / src.name\n            if not dst.exists() and copy(src, dst):\n                result[\"tuya\"].append(src.name)\n                restored.add(src.stem)\n\n# 3. Reload the devices that use a restored config.\nfor entry, kind in entries:\n    if kind in restored:\n        result[\"entries\"].append(entry[\"entry_id\"])\n        result[\"devices\"].append(entry.get(\"title\") or kind)\n\nprint(json.dumps(result))\n", leftover: "#!/usr/bin/env python3\n\"\"\"Find and remove leftovers of removed integrations, cards and apps in Home Assistant.\n\n  leftover_cleanup.py scan    find leftovers, save the list, print a JSON summary\n  leftover_cleanup.py clean   delete what the last scan found (checked again first),\n                              then let the Supervisor remove unused app images. When the card\n                              wrote leftover_cleanup_only.txt, only the paths in it are deleted\n\nIt looks at every folder Home Assistant can reach: /config, /media and /share.\nOnly things that nothing uses are deleted:\n  - custom_components/<domain> with no config entry, no YAML config and no HACS install\n  - www/community/<folder> that is not a card installed through HACS\n  - folders in /media and /share named after an app (add-on) that is no longer installed\n    (an app the Supervisor knows of, so your own folders are never taken for one)\n  - empty video files in /media (under 10 KB: a recording that failed), once they are 10 minutes old\n  - empty folders under /config (outside system folders), /media and /share\n  - old backup copies in any of their names (x.bak, x.bak-<date>, x_backup.yaml, x.orig,\n    x.old, x.prev, x.save, x~, x_before_*, \"x copy.yaml\" ...) in /config, /media and /share,\n    once they are 7 days old, so a fresh backup stays until you know the change works.\n    The system folders of /config and the data folders of apps (zigbee2mqtt, esphome ...)\n    are never searched: their files belong to Home Assistant and the apps\n  - files nobody needs (.DS_Store, Thumbs.db, ._x, editor swap files, *.tmp, half downloads)\n    once they are a day old\nReported only, never deleted:\n  - integrations installed through HACS that have no config entry (uninstall them there)\n  - dashboard resources whose /local/ file is missing (remove them in the dashboard resources)\nPaths in leftover_cleanup_ignore.txt (one per line, relative to /config or absolute) are never touched.\nInstalled by the Raspberry Pi card.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport http.client\nimport json\nimport os\nimport re\nimport shutil\nimport socket\nimport time\nimport sys\nfrom pathlib import Path\n\nCONFIG = Path(os.environ.get(\"HA_CONFIG_DIR\", \"/config\"))\nMEDIA = Path(os.environ.get(\"HA_MEDIA_DIR\", \"/media\"))\nSHARE = Path(os.environ.get(\"HA_SHARE_DIR\", \"/share\"))\nHERE = CONFIG / \"scripts\"\nSTATE = HERE / \"leftover_cleanup_last.json\"\nIGNORE = HERE / \"leftover_cleanup_ignore.txt\"\n# Written by the card to delete only some of the found items (one path per line, as the scan lists them); read once.\nONLY = HERE / \"leftover_cleanup_only.txt\"\n\n# Folders under /config that HA or its apps manage; empty ones there are expected.\n# Backup copies left next to the config (by you, an app or a card): deleted once they are this many days old.\nBACKUP_DAYS = 7\n# Every way a backup copy tends to be named (checked on the name with spaces trimmed, any letter case):\n#   x.bak  x.bak1  x.yaml.bak-20261207  x.bak.json  x_backup.yaml  x-bkp  x.orig  x.orig.js  x.old  x.prev\n#   x.save  x.sav  x.rej  x~  x_before_fix  x.yaml.20261207.bak  \"x copy.yaml\"  \"x (copy).yaml\"  \"x - Copy.yaml\"\nBACKUP_NAME = re.compile(\n    r\"\\.(bak|bk|bkp|bck|backup|orig|old|prev|save|sav|rej)\\d*($|[. (~]|[-_]\\d)\"  # a backup \"extension\", anywhere\n    r\"|[_-](bak|bkp|bck|backup)\\d*($|[. (]|[-_]\\d)\"                                 # x_backup.yaml, x-bak-1\n    r\"|_before_|~$\"                                                            # x_before_fix, editor copies x~\n    r\"|( - |[ _(])copy\\)?(\\.[a-z0-9]+)?$\",                                      # \"x copy.yaml\", \"x (copy).yaml\"\n    re.IGNORECASE,\n)\n# Files nobody needs: what editors, other computers and downloads leave behind.\nJUNK_NAME = re.compile(\n    r\"^(\\.ds_store|thumbs\\.db|desktop\\.ini|\\.directory)$|^\\._.+\"            # macOS / Windows / Linux desktop files\n    r\"|\\.(swp|swo|swn|tmp|temp|part|partial|crdownload|download)$\",           # editor swap, temp, half downloads\n    re.IGNORECASE,\n)\nJUNK_DAYS = 1\n# Files Home Assistant itself keeps and rotates: never touched.\nSYSTEM_FILES = re.compile(r\"^home-assistant(_v2\\.db|\\.log)\", re.IGNORECASE)\n# Video files under 10 KB hold no picture (a recording that failed). Younger ones may still be recording.\nVIDEO_NAME = re.compile(r\"\\.(mp4|mkv|mov|avi|webm|ts)$\", re.IGNORECASE)\nEMPTY_VIDEO_BYTES = 10_000\nEMPTY_VIDEO_MINUTES = 10\n\n# Data folders of apps and add-ons: their files (coordinator_backup.json and the like) are the app's own and are\n# never searched, whether or not the Supervisor can be asked which apps exist.\nAPP_DIRS = {\"zigbee2mqtt\", \"esphome\", \"node_red\", \"nodered\", \"appdaemon\", \"matter_server\", \"music_assistant\",\n            \"frigate\", \"mosquitto\", \"zwave_js\", \"zwavejs2mqtt\", \"openthread\", \"deconz\", \"influxdb\", \"grafana\", \"vscode\"}\n\nSYSTEM_DIRS = {\".storage\", \".cache\", \".cloud\", \"deps\", \"tts\", \"blueprints\", \"custom_components\", \"www\", \"themes\", \"image\", \"backups\"}\n\n\ndef _load(name: str) -> dict:\n    path = CONFIG / \".storage\" / name\n    try:\n        return json.loads(path.read_text(encoding=\"utf-8\")).get(\"data\", {})\n    except (OSError, ValueError):\n        return {}\n\n\nclass _UnixConnection(http.client.HTTPConnection):\n    \"\"\"HTTP over the Supervisor's Unix socket.\"\"\"\n\n    def __init__(self, socket_path: str, timeout: float) -> None:\n        super().__init__(\"localhost\", timeout=timeout)\n        self._socket_path = socket_path\n\n    def connect(self) -> None:\n        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n        sock.settimeout(self.timeout)\n        sock.connect(self._socket_path)\n        self.sock = sock\n\n\ndef _supervisor_request(method: str, path: str, timeout: float) -> tuple[int, bytes] | None:\n    \"\"\"Call the Supervisor API over its Unix socket, the way Home Assistant asks for since 2026.12 (no token:\n    the socket is only reachable from inside the Home Assistant container). None when there is no Supervisor,\n    e.g. outside Home Assistant OS, or on an older Home Assistant without the socket.\"\"\"\n    socket_path = os.environ.get(\"SUPERVISOR_SOCKET\")\n    if not socket_path:\n        return None\n    conn = _UnixConnection(socket_path, timeout)\n    try:\n        conn.request(method, path)\n        resp = conn.getresponse()\n        return resp.status, resp.read()\n    finally:\n        conn.close()\n\n\ndef _supervisor(path: str):\n    \"\"\"GET from the Supervisor API (None when it can't be reached).\"\"\"\n    try:\n        got = _supervisor_request(\"GET\", path, 20)\n        if got is None or got[0] != 200:\n            return None\n        return json.loads(got[1].decode(\"utf-8\")).get(\"data\")\n    except Exception:  # noqa: BLE001 - no Supervisor: the app checks are skipped\n        return None\n\n\ndef _keys(slug: str, name: str) -> set[str]:\n    \"\"\"Folder names an app may use: its slug, the slug without the repository prefix, its name.\"\"\"\n    keys = {_key(slug), _key(slug.split(\"_\", 1)[-1]) if \"_\" in slug else _key(slug), _key(name)}\n    return {k for k in keys if len(k) >= 4}\n\n\ndef _apps():\n    \"\"\"(keys of installed apps, keys of every app the Supervisor knows of), or None without the Supervisor.\"\"\"\n    store = _supervisor(\"/store/addons\")\n    installed = _supervisor(\"/addons\")\n    if store is None or installed is None:\n        return None\n    mine = set()\n    for app in installed.get(\"addons\", []):\n        mine |= _keys(app.get(\"slug\", \"\"), app.get(\"name\", \"\"))\n    known = set()\n    for app in store.get(\"addons\", []) if isinstance(store, dict) else store:\n        known |= _keys(app.get(\"slug\", \"\"), app.get(\"name\", \"\"))\n    return mine, known - mine\n\n\ndef _key(name: str) -> str:\n    return re.sub(r\"[^a-z0-9]+\", \"_\", name.lower()).strip(\"_\")\n\n\ndef _ignored() -> set[str]:\n    try:\n        lines = [line.strip().rstrip(\"/\") for line in IGNORE.read_text(encoding=\"utf-8\").splitlines() if line.strip() and not line.startswith(\"#\")]\n    except OSError:\n        return set()\n    # Relative to /config (\"custom_components/x\") or absolute (\"/media/x\").\n    return set(lines) | {line.lstrip(\"/\") for line in lines}\n\n\ndef _size(path: Path) -> int:\n    if path.is_file():\n        return path.stat().st_size\n    total = 0\n    for root, _dirs, files in os.walk(path):\n        for name in files:\n            try:\n                total += (Path(root) / name).stat().st_size\n            except OSError:\n                pass\n    return total\n\n\ndef _empty(path: Path) -> bool:\n    \"\"\"Really empty: hidden files and folders count too, so nothing hidden is ever deleted with it.\"\"\"\n    try:\n        return not any(path.iterdir())\n    except OSError:\n        return False\n\n\ndef _old_copy(add, delete: list, f: Path, now: float) -> None:\n    \"\"\"A backup copy older than BACKUP_DAYS, or a junk file older than JUNK_DAYS, goes on the delete list.\"\"\"\n    name = f.name.strip()\n    backup, junk = BACKUP_NAME.search(name), JUNK_NAME.search(name)\n    if not (backup or junk):\n        return\n    try:\n        days = (now - f.stat().st_mtime) / 86400\n    except OSError:\n        return\n    if backup and days >= BACKUP_DAYS:\n        add(delete, \"backup\", f, f\"old backup copy ({int(days)} days old)\")\n    elif junk and not backup and days >= JUNK_DAYS:\n        add(delete, \"junk\", f, \"temporary or system file nobody needs\")\n\n\ndef _yaml_domains() -> set[str]:\n    \"\"\"Top-level keys of configuration.yaml (YAML-configured integrations).\"\"\"\n    try:\n        text = (CONFIG / \"configuration.yaml\").read_text(encoding=\"utf-8\")\n    except OSError:\n        return set()\n    return {line.split(\":\", 1)[0].strip() for line in text.splitlines() if line and not line[0].isspace() and \":\" in line and not line.startswith(\"#\")}\n\n\ndef _hacs() -> tuple[set[str], set[str]]:\n    \"\"\"Installed HACS integrations (domains) and cards (www/community folder names).\"\"\"\n    domains, cards = set(), set()\n    for store in (\"hacs.repositories\", \"marketplace.repositories\"):\n        for repo in _load(store).values():\n            if not isinstance(repo, dict) or not repo.get(\"installed\"):\n                continue\n            if repo.get(\"category\") == \"integration\" and repo.get(\"domain\"):\n                domains.add(repo[\"domain\"])\n            elif repo.get(\"category\") == \"plugin\":\n                cards.add(repo.get(\"directory\") or repo.get(\"full_name\", \"/\").split(\"/\")[-1])\n    return domains, cards\n\n\ndef scan() -> dict:\n    ignored = _ignored()\n    entries = {e.get(\"domain\") for e in _load(\"core.config_entries\").get(\"entries\", [])}\n    yaml_domains = _yaml_domains()\n    hacs_domains, hacs_cards = _hacs()\n    delete: list[dict] = []\n    report: list[dict] = []\n\n    def add(target: list, kind: str, path: Path, why: str) -> None:\n        rel = str(path.relative_to(CONFIG)) if path.is_relative_to(CONFIG) else str(path)\n        if rel in ignored or str(path) in ignored:\n            return\n        target.append({\"kind\": kind, \"path\": rel, \"why\": why, \"bytes\": _size(path)})\n\n    cc = CONFIG / \"custom_components\"\n    if cc.is_dir():\n        for d in sorted(p for p in cc.iterdir() if p.is_dir() and not p.name.startswith((\".\", \"__\"))):\n            if d.name in entries or d.name in yaml_domains:\n                continue\n            if d.name in hacs_domains:\n                add(report, \"integration\", d, \"installed in HACS but not set up - uninstall it there\")\n            else:\n                add(delete, \"integration\", d, \"no integration uses it\")\n\n    community = CONFIG / \"www\" / \"community\"\n    if community.is_dir() and hacs_cards:\n        for d in sorted(p for p in community.iterdir() if p.is_dir()):\n            if d.name not in hacs_cards:\n                add(delete, \"card\", d, \"not installed in HACS\")\n\n    for item in _load(\"lovelace_resources\").get(\"items\", []):\n        url = str(item.get(\"url\", \"\")).split(\"?\")[0]\n        if url.startswith(\"/local/\") and not (CONFIG / \"www\" / url[len(\"/local/\"):]).exists():\n            report.append({\"kind\": \"resource\", \"path\": url, \"why\": \"dashboard resource points to a missing file - remove it in Dashboards > Resources\", \"bytes\": 0})\n\n    # The apps' data folders are theirs: not searched for empty folders, backup copies or junk.\n    apps = _apps()\n    app_keys = APP_DIRS | (apps[0] | apps[1] if apps else set())\n    for root, dirs, files in os.walk(CONFIG, topdown=True):\n        rootp = Path(root)\n        rel_parts = rootp.relative_to(CONFIG).parts\n        if rootp == CONFIG:\n            dirs[:] = [d for d in dirs if d not in SYSTEM_DIRS and not d.startswith(\".\") and _key(d) not in app_keys]\n            continue\n        dirs[:] = [d for d in dirs if not d.startswith((\".\", \"__\"))]\n        if not dirs and not files and rel_parts and rootp != HERE and _empty(rootp):\n            add(delete, \"folder\", rootp, \"empty folder\")\n    # Old backup copies and junk files anywhere in /config outside the system folders (custom_components, www,\n    # .storage, deps, blueprints, themes and the others are left alone).\n    now = time.time()\n    for dirpath, dirs, files in os.walk(CONFIG, topdown=True):\n        here = Path(dirpath)\n        dirs[:] = [d for d in dirs if not d.startswith((\".\", \"__\"))\n                   and not (here == CONFIG and (d in SYSTEM_DIRS or _key(d) in app_keys))]\n        for name in sorted(files):\n            if SYSTEM_FILES.match(name.strip()):\n                continue\n            _old_copy(add, delete, here / name, now)\n    # /media and /share: folders of apps that are gone, failed recordings, empty folders, old backup copies.\n    # The folders of apps that are installed are the apps' own and are not searched.\n    for root in (MEDIA, SHARE):\n        if not root.is_dir():\n            continue\n        for d in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(\".\")):\n            if apps and _key(d.name) in apps[1]:\n                add(delete, \"app\", d, \"files of an app that is no longer installed\")\n        gone = {x[\"path\"] for x in delete}\n        for dirpath, dirs, files in os.walk(root, topdown=True):\n            here = Path(dirpath)\n            dirs[:] = [x for x in dirs if not x.startswith(\".\") and str(here / x) not in gone\n                       and not (here == root and _key(x) in app_keys)]\n            for name in files:\n                f = here / name\n                try:\n                    st = f.stat()\n                except OSError:\n                    continue\n                age = now - st.st_mtime\n                if root == MEDIA and st.st_size < EMPTY_VIDEO_BYTES and VIDEO_NAME.search(name) and age >= EMPTY_VIDEO_MINUTES * 60:\n                    add(delete, \"video\", f, \"empty video (the recording failed)\")\n                else:\n                    _old_copy(add, delete, f, now)\n            if here != root and not dirs and not files and _empty(here):\n                add(delete, \"folder\", here, \"empty folder\")\n    # Empty folders inside www (outside community, which HACS manages).\n    www = CONFIG / \"www\"\n    if www.is_dir():\n        for root, dirs, files in os.walk(www):\n            rootp = Path(root)\n            if rootp == www or \"community\" in rootp.relative_to(www).parts[:1]:\n                continue\n            if not dirs and not files and _empty(rootp):\n                add(delete, \"folder\", rootp, \"empty folder\")\n\n    result = {\"delete\": delete, \"report\": report}\n    HERE.mkdir(parents=True, exist_ok=True)\n    STATE.write_text(json.dumps(result, indent=2), encoding=\"utf-8\")\n    return result\n\n\ndef _repair_images() -> str:\n    try:\n        got = _supervisor_request(\"POST\", \"/supervisor/repair\", 45)\n    except Exception as err:  # noqa: BLE001 - report any failure, never crash\n        return f\"failed ({err.__class__.__name__})\"\n    if got is None:\n        return \"skipped (no Supervisor access)\"\n    return \"done\" if got[0] == 200 else f\"failed ({got[0]})\"\n\n\ndef _only() -> set[str] | None:\n    \"\"\"The items picked in the card (None: everything the scan found). The file is used once.\"\"\"\n    try:\n        text = ONLY.read_text(encoding=\"utf-8\")\n    except OSError:\n        return None\n    try:\n        ONLY.unlink()\n    except OSError:\n        pass\n    return {line.strip() for line in text.splitlines() if line.strip()}\n\n\ndef clean() -> dict:\n    try:\n        last = json.loads(STATE.read_text(encoding=\"utf-8\"))\n    except (OSError, ValueError):\n        return {\"deleted\": [], \"errors\": [\"no scan to act on - run a scan first\"], \"images\": \"skipped\", \"freed_mb\": 0}\n    only = _only()\n    still = {i[\"path\"] for i in scan()[\"delete\"]}  # check again: only delete what still qualifies\n    deleted, errors, freed = [], [], 0\n    for item in last.get(\"delete\", []):\n        if item[\"path\"] not in still or (only is not None and item[\"path\"] not in only):\n            continue\n        path = CONFIG / item[\"path\"]\n        try:\n            freed += _size(path)\n            shutil.rmtree(path) if path.is_dir() else path.unlink()\n            deleted.append(item[\"path\"])\n        except OSError as err:\n            errors.append(f\"{item['path']}: {err.strerror}\")\n    images = _repair_images() if only is None else \"skipped\"  # unused app images go with a full clean only\n    scan()  # refresh the saved list after deleting\n    return {\"deleted\": deleted, \"errors\": errors, \"freed_mb\": round(freed / 1e6, 1), \"images\": images}\n\n\ndef _fmt(items: list[dict]) -> str:\n    return \"\\n\".join(f\"• {i['path']} ({round(i['bytes'] / 1e6, 1)} MB): {i['why']}\" if i[\"bytes\"] else f\"• {i['path']}: {i['why']}\" for i in items)\n\n\ndef main() -> None:\n    mode = sys.argv[1] if len(sys.argv) > 1 else \"scan\"\n    if mode == \"clean\":\n        r = clean()\n        lines = [f\"Deleted {len(r['deleted'])} item(s), freed {r['freed_mb']} MB.\"] + [f\"• {p}\" for p in r[\"deleted\"]]\n        lines += [f\"Unused app images: {r['images']}.\"] + [f\"Error: {e}\" for e in r[\"errors\"]]\n        print(json.dumps({\"count\": len(r[\"deleted\"]), \"errors\": len(r[\"errors\"]), \"message\": \"\\n\".join(lines)}))\n        return\n    r = scan()\n    mb = round(sum(i[\"bytes\"] for i in r[\"delete\"]) / 1e6, 1)\n    parts = []\n    if r[\"delete\"]:\n        parts.append(f\"Can be deleted ({mb} MB):\\n\" + _fmt(r[\"delete\"]))\n    if r[\"report\"]:\n        parts.append(\"Needs your action:\\n\" + _fmt(r[\"report\"]))\n    print(json.dumps({\"count\": len(r[\"delete\"]), \"report\": len(r[\"report\"]), \"mb\": mb, \"message\": \"\\n\\n\".join(parts) or \"Nothing to clean.\"}))\n\n\nif __name__ == \"__main__\":\n    main()\n" };
-const HELPERS = [
-  { key: 'tuya_restore', label: 'Tuya Local · restore your device configs', when: (h) => Object.values(h.entities ?? {}).some((e) => e.platform === 'tuya_local'),
-    files: [['scripts/tuya_local_custom_sync.py', 'tuya']], folders: ['tuya_local_custom'],
-    commands: { tuya_local_custom_sync: "python3 /config/scripts/tuya_local_custom_sync.py {{ scope | default('') }}" },
-    note: 'Put your own Tuya Local device configs (.yaml) in the tuya_local_custom folder.' },
-  { key: 'camera_clips', label: 'Cameras · delete old saved videos', when: (h) => Object.keys(h.states ?? {}).some((e) => e.startsWith('camera.')),
-    files: [], folders: [],
-    commands: { camera_clips_cleanup: ">-\n    find /media -path /media/frigate -prune -o -type f\n    \\( -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.mov' -o -iname '*.avi' -o -iname '*.webm' \\)\n    -mmin +{{ ((hours | default(24) | int(24)) * 60) | int }} -print -delete" } },
-  { key: 'file_leftovers', label: 'Removed apps & integrations · delete their leftovers', when: () => true,
-    files: [['scripts/leftover_cleanup.py', 'leftover']], folders: [],
-    commands: { leftover_scan: 'python3 /config/scripts/leftover_cleanup.py scan', leftover_clean: 'python3 /config/scripts/leftover_cleanup.py clean' } },
-];
-/** Talks to the File editor app (ingress). Throws when the app isn't there. */
-const fileEditor = async (hass) => {
-  const info = await hass.callWS({ type: 'supervisor/api', endpoint: '/addons/core_configurator/info', method: 'get' }).catch(() => undefined);
-  if (!info?.version || info.state !== 'started') throw new Error('the File editor app is not installed or not running');
-  const sess = await hass.callWS({ type: 'supervisor/api', endpoint: '/ingress/session', method: 'post' });
-  document.cookie = `ingress_session=${sess.session};path=/api/hassio_ingress/`;
-  const base = info.ingress_url;
-  const post = async (ep, body) => { const r = await (await fetch(`${base}api/${ep}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body) })).json(); if (r.error) throw new Error(r.message); return r; };
-  const get = async (f) => { const t = await (await fetch(`${base}api/file?filename=${encodeURIComponent(f)}`, { cache: 'no-store' })).text(); return t === 'File not found' ? undefined : t; };
-  const root = (await get('/homeassistant/configuration.yaml')) !== undefined ? '/homeassistant' : '/config';
-  return { root, get: (rel) => get(`${root}/${rel}`), save: (rel, text) => post('save', { filename: `${root}/${rel}`, text }), mkdir: (rel) => post('newfolder', { path: `${root}/${rel.split('/').slice(0, -1).join('/')}`.replace(/\/$/, ''), name: rel.split('/').pop() }).catch(() => {}) };
-};
-/** Where shell commands live: configuration.yaml, or the file it includes for shell_command. */
-const shellCommandText = async (fe) => {
-  const conf = (await fe.get('configuration.yaml')) ?? '';
-  const inc = conf.match(/^shell_command:[ \t]*!include[ \t]+(\S+)[ \t]*$/m);
-  return { conf, inc: inc?.[1], text: inc ? (await fe.get(inc[1])) ?? '' : conf };
-};
-const hasCommand = (text, name) => new RegExp(`^\\s+${name}:`, 'm').test(text) || new RegExp(`^${name}:`, 'm').test(text);
-/** Status of every helper this system can use: ready, added (needs a restart) or missing. */
-const helperStatus = async (hass) => {
-  const list = HELPERS.filter((x) => x.when(hass));
-  let sc;
-  try { sc = await shellCommandText(await fileEditor(hass)); } catch (e) { /* no File editor: only what's loaded is known */ }
-  return list.map((x) => {
-    const names = Object.keys(x.commands);
-    const loaded = names.every((n) => hass.services?.shell_command?.[n]);
-    const inFile = sc && names.every((n) => hasCommand(sc.text, n));
-    return { ...x, state: loaded ? 'ready' : inFile ? 'restart' : 'missing' };
-  });
-};
-/** Brings script files the card wrote before up to date (only files that say they were installed by the card;
- *  scripts you wrote yourself are never touched). Quiet when the File editor app isn't there. */
-const HELPER_MARK = 'Installed by the Raspberry Pi card.';
-const refreshHelpers = async (hass) => {
-  let fe;
-  try { fe = await fileEditor(hass); } catch (e) { return { updated: [] }; }
-  const updated = [];
-  for (const x of HELPERS) for (const [rel, id] of x.files) {
-    const cur = await fe.get(rel).catch(() => undefined);
-    if (cur === undefined || !cur.includes(HELPER_MARK) || cur === HELPER_FILES[id]) continue;
-    await fe.save(rel, HELPER_FILES[id]); updated.push(rel);
-  }
-  return { updated };
-};
-/** Adds what's missing: script files and folders (only if not there), shell commands (only the missing ones), checks the config, undoes it if the check fails. */
-const installHelpers = async (hass, keys) => {
-  const fe = await fileEditor(hass);
-  const todo = HELPERS.filter((x) => keys.includes(x.key));
-  for (const x of todo) {
-    for (const f of x.folders) if ((await fe.get(`${f}/.keep`)) === undefined) { await fe.mkdir(f); await fe.save(`${f}/.keep`, '').catch(() => {}); }
-    for (const [rel, id] of x.files) {
-      if ((await fe.get(rel)) !== undefined) continue; // never overwrite a script that is already there
-      await fe.mkdir(rel.split('/').slice(0, -1).join('/'));
-      await fe.save(rel, HELPER_FILES[id]);
-    }
-  }
-  const sc = await shellCommandText(fe);
-  const add = todo.flatMap((x) => Object.entries(x.commands)).filter(([n]) => !hasCommand(sc.text, n));
-  if (!add.length) return { added: 0 };
-  const stamp = new Date().toISOString().slice(0, 10);
-  const target = sc.inc ?? 'configuration.yaml';
-  await fe.save(`.${target.replace(/\//g, '_')}.bak-${stamp}`, sc.text);
-  const indent = sc.inc ? '' : '  ';
-  const block = `${indent}# Added by the Raspberry Pi card (Maintenance cleanup options).\n` + add.map(([n, cmd]) => `${indent}${n}: ${cmd.split('\n').map((l, i) => (i ? l.replace(/^ {4}/, `${indent}  `) : l)).join('\n')}`).join('\n') + '\n';
-  let next;
-  if (sc.inc) next = sc.text.replace(/\n*$/, '\n') + block;
-  else if (/^shell_command:[ \t]*$/m.test(sc.text)) next = sc.text.replace(/^shell_command:[ \t]*$/m, (m) => `${m}\n${block.replace(/\n$/, '')}`);
-  else next = sc.text.replace(/\n*$/, '\n') + `\nshell_command:\n${block}`;
-  await fe.save(target, next);
-  const check = await hass.callApi('POST', 'config/core/check_config').catch((e) => ({ result: 'invalid', errors: e?.message }));
-  if (check.result !== 'valid') { await fe.save(target, sc.text); throw new Error(`the configuration check failed, nothing was changed (${check.errors ?? 'invalid'})`); }
-  return { added: add.length };
-};
-/** The message at the end of the full cleanup: a sentence, then what every step did on one line.
- *  When leftover files wait for a yes, phones get a Delete button and other targets are told where to delete them. */
+/** Summary uses only supported cleanup actions. */
 const doneMessage = (c, hass, want) => {
-  const ask = want.has('file_leftovers') && leftoverMode(c) === 'ask';
-  const parts = [
-    want.has('database') && "{% set p = p + ['Database: compacted'] %}",
-    want.has('system_log') && "{% set p = p + ['Log: cleared'] %}",
-    want.has('camera_clips') && "{% set p = p + ['Videos deleted: ' ~ videos] %}",
-    want.has('tuya_restore') && "{% set p = p + (['Tuya Local: failed'] if r.errors | count and not r.tuya else (['Tuya configs restored: ' ~ (r.tuya | count)] if r.tuya else [])) %}",
-    want.has('file_leftovers') && (ask
-      ? "{% set p = p + (['File scan: failed'] if found.failed | default(false) else (['Files to delete: ' ~ found.count ~ ' (' ~ found.mb ~ ' MB)'] if found.count else ['Leftover files: none'])) %}"
-      : "{% set p = p + (['File scan: failed'] if found.failed | default(false) else (['Files deleted: ' ~ cleaned.count] if found.count else ['Leftover files: none'])) %}"),
-    want.has('file_leftovers') && "{% set p = p + (['To review: ' ~ found.report] if found.report else []) %}",
-    want.has('leftovers') && "{% set p = p + (['Leftover entities: ' ~ (leftovers | count)] if leftovers | count else []) %}",
-  ].filter(Boolean).join('');
-  const waiting = ask ? 'found.count > 0 and not (found.failed | default(false))' : 'false';
-  const sentence = `{% if ${waiting} %}The system cleanup finished and found leftover files to delete.{% elif leftovers | count %}The system cleanup finished and found leftover entities to disable.{% else %}The system cleanup finished.{% endif %}`;
-  const body = `${sentence}\n{% set p = [] %}${parts}{{ p | join(' · ') if p else 'Nothing to report' }}`;
-  const where = `{% if ${waiting} %}\nDelete them in the card: Maintenance → Health alerts → Delete all.{% endif %}`;
-  return targetsOf(c, hass).flatMap((t) => {
-    const svc = actionService(t, hass);
-    if (svc) return [{ action: `notify.${svc}`, data: { title: '⚙️ System Notification', message: body, data: { tag: 'raspberry_pi_cleanup', ...(want.has('file_leftovers') ? linkData() : {}), actions: ask ? `{{ [{'action': '${LEFTOVER_ACTION}', 'title': 'Delete', 'destructive': true}] if ${waiting} else [] }}` : [] } }, continue_on_error: true }];
-    return sendTo({ notify: [t] }, hass, '⚙️ System Notification', body + where, 'raspberry_pi_cleanup');
-  });
+  const labels = { database: 'Database: compacted', system_log: 'Log: cleared', backups: 'Backup retention configured', leftovers: 'Leftover entities: reviewed' };
+  return sendTo(c, hass, '⚙️ System Notification', 'The system cleanup finished.\n' + [...want].map(k => labels[k]).filter(Boolean).join(' · '), 'raspberry_pi_cleanup');
 };
 /** The cleanup script the card writes from the chosen options. */
 /** The paths in the "what was deleted" notification (lines that start with •), and when. */
@@ -532,11 +392,7 @@ const cleanupScript = (c, hass) => {
   const want = new Set((Array.isArray(c.cleanup) ? c.cleanup : DEFAULT_CLEANUP).filter((k) => {
     if (k === 'database') return can('recorder.purge');
     if (k === 'system_log') return can('system_log.clear');
-    if (k === 'tuya_restore') return can('shell_command.tuya_local_custom_sync');
-    if (k === 'camera_clips') return can('shell_command.camera_clips_cleanup');
-    if (k === 'file_leftovers') return can('shell_command.leftover_scan') && can('shell_command.leftover_clean');
-    if (k === 'ram_apps') return false; // older setups: Free up RAM is no longer a scheduled step (the card picks the apps live)
-    return true;
+    return CLEANUP.some(o => o.value === k);
   }));
   const seq = [];
   // Free up RAM (only: ram): the card works out the apps each time from what is running on the system (every app that
@@ -550,64 +406,18 @@ const cleanupScript = (c, hass) => {
     return svc ? [{ action: `notify.${svc}`, data: { title: '⚙️ System Notification', message, data: { tag: 'raspberry_pi_cleanup' } }, continue_on_error: true }]
       : sendTo({ notify: [t] }, hass, '⚙️ System Notification', message, 'raspberry_pi_cleanup');
   }) });
-  // Leftover file messages replace each other on the phone (one tag); the Delete button shows only where the phone can show buttons.
-  const sayFiles = (message, ask) => ({ sequence: targetsOf(c, hass).flatMap((t) => {
-    const svc = actionService(t, hass);
-    if (svc) return [{ action: `notify.${svc}`, data: { title: '⚙️ System Notification', message, data: { tag: 'leftover_cleanup', ...linkData(), ...(ask ? { actions: [{ action: LEFTOVER_ACTION, title: 'Delete', destructive: true }] } : {}) } }, continue_on_error: true }];
-    return sendTo({ notify: [t] }, hass, '⚙️ System Notification', ask ? `${message}\nDelete them in the Raspberry Pi card: Maintenance → Health alerts → Delete all.` : message, 'leftover_cleanup');
-  }) });
-  const tuyaSteps = (quiet) => [{ alias: 'Tuya Local: put back custom device configs', action: 'shell_command.tuya_local_custom_sync', data: { scope: c.tuya_restore_scope === 'folder' ? '--folder-only' : '' }, response_variable: 'sync', continue_on_error: true },
-    { variables: { r: "{% set d = {'tuya': [], 'entries': [], 'devices': [], 'errors': []} %}{% if sync is defined and sync.returncode == 0 and (sync.stdout | trim | length) > 0 %}{{ dict(d, **(sync.stdout | from_json)) }}{% else %}{{ dict(d, errors=[((sync.stderr if sync is defined else '') | default('the script failed', true))[-300:]]) }}{% endif %}" } },
-    { repeat: { for_each: '{{ r.entries }}', sequence: [{ action: 'homeassistant.reload_config_entry', data: { entry_id: '{{ repeat.item }}' }, continue_on_error: true }] } },
-    ...(quiet ? [] : [{ alias: 'Tell what was put back (only when something was, or it failed)', if: [{ condition: 'template', value_template: '{{ r.tuya | length > 0 or r.errors | length > 0 }}' }],
-      then: [say("{% if r.tuya %}Tuya Local configs were put back after an update and their devices were reloaded.\nDevices: {{ ((r.devices[:3] | join(', ')) ~ ((' +' ~ (r.devices | count - 3)) if r.devices | count > 3 else '')) if r.devices else 'no device uses them' }}{% if r.errors %} · Errors: {{ r.errors | count }}{% endif %}{% else %}Putting back the Tuya Local configs failed.\nError: {{ (r.errors | first | string) | truncate(70, true) }}{% endif %}")] }])];
-  const scanSteps = [{ action: 'shell_command.leftover_scan', response_variable: 'scan', continue_on_error: true },
-    { variables: { found: "{{ scan.stdout | from_json if scan is defined and scan.returncode == 0 else {'count': 0, 'report': 0, 'message': '', 'failed': true} }}" } },
-  ];
-  // A failed scan only says so (no stop, so the rest of a scheduled cleanup still runs).
-  // quiet (the full cleanup): no message of its own, the summary at the end tells it.
-  const scanned = (rest, quiet) => [...scanSteps, quiet
-    ? { if: [{ condition: 'template', value_template: '{{ not (found.failed | default(false)) }}' }], then: rest }
-    : { if: [{ condition: 'template', value_template: '{{ found.failed | default(false) }}' }],
-      then: [say('The leftover file scan failed.\nRun it again from the Raspberry Pi card: Maintenance → Health alerts.')], else: rest }];
-  const cleanSteps = (quiet) => [{ action: 'shell_command.leftover_clean', response_variable: 'clean', continue_on_error: true },
-    { variables: { cleaned: "{{ clean.stdout | from_json if clean is defined and clean.returncode == 0 else {'count': 0, 'errors': 1, 'message': ''} }}" } },
-    // What was deleted, every path, is kept (the list on the card's Clean up button shows it until you clear it).
-    { if: [{ condition: 'template', value_template: '{{ cleaned.count | default(0) > 0 }}' }],
-      then: [{ action: 'persistent_notification.create', data: { notification_id: DELETED_NOTE, title: '⚙️ System Notification', message: '{{ cleaned.message }}' } }] },
-    ...(quiet ? [] : [sayFiles("The leftovers of removed apps and integrations were deleted.\nDeleted: {{ cleaned.count }} · Freed: {{ (cleaned.message | regex_findall('freed ([0-9.]+) MB') | first) | default(0) }} MB{{ ' · Errors: ' ~ cleaned.errors if cleaned.errors else '' }}", false)])];
-  // What needs your own action (shown in the card's Health alerts); cleared when nothing is left.
-  const reportStep = (all) => ({ if: [{ condition: 'template', value_template: all ? '{{ found.count > 0 or found.report > 0 }}' : '{{ found.report > 0 }}' }],
-    then: [{ action: 'persistent_notification.create', data: { notification_id: 'leftover_cleanup', title: '⚙️ System Notification', message: all ? '{{ found.message }}' : "{{ found.message | regex_replace('(?s)^Can be deleted.*?(\\n\\n|$)', '') }}" } }],
-    else: [{ action: 'persistent_notification.dismiss', data: { notification_id: 'leftover_cleanup' } }] });
-  // ask: the full list goes to Home Assistant notifications (the card shows it with Delete all) and the phone gets a Delete button.
-  // auto: deletes at once and keeps only what needs your own action.
-  const filesSteps = (quiet) => (leftoverMode(c) === 'auto'
-    ? scanned([{ if: [{ condition: 'template', value_template: '{{ found.count > 0 }}' }], then: cleanSteps(quiet) }, reportStep(false)], quiet)
-    : scanned([reportStep(true), ...(quiet ? [] : [{ if: [{ condition: 'template', value_template: '{{ found.count > 0 }}' }],
-      then: [sayFiles('The leftover scan found files of removed apps and integrations to delete. The full list is in Home Assistant notifications.\nTo delete: {{ found.count }} · To review: {{ found.report }}', true)] }])], quiet));
-  // Single jobs the card's automation starts by itself (they don't run the rest of the cleanup).
-  if (want.has('tuya_restore')) seq.push({ alias: 'Tuya Local only (after a start or an update)', if: [{ condition: 'template', value_template: "{{ only | default('') == 'tuya' }}" }],
-    then: [{ delay: { seconds: '{{ wait | default(0) | int(0) }}' } }, ...tuyaSteps(false), { stop: 'Tuya Local done' }] });
-  if (want.has('file_leftovers')) seq.push({ alias: 'Leftover file scan only (after something was removed)', if: [{ condition: 'template', value_template: "{{ only | default('') == 'files_scan' }}" }], then: [...filesSteps(false), { stop: 'Leftover scan done' }] },
-    { alias: 'Delete the leftover files only (the Delete button)', if: [{ condition: 'template', value_template: "{{ only | default('') == 'files_clean' }}" }],
-      then: [{ action: 'persistent_notification.dismiss', data: { notification_id: 'leftover_cleanup' } }, ...cleanSteps(false), { stop: 'Leftover files deleted' }] });
+  seq.push({ alias: 'Reject retired operation', if: [{ condition: 'template', value_template: "{{ only | default('') not in ['', 'ram'] }}" }], then: [{ stop: 'Retired operation' }] });
   const singles = seq.length;
   // The full cleanup: one message when it starts and one when it ends (same phone tag, so the end replaces the start),
   // with what every step did. The steps send nothing of their own.
   const extras = (Array.isArray(c.cleanup_extra) ? c.cleanup_extra : []).filter((id) => !hass || hass.states?.[id]);
-  const STEP_NAMES = { database: 'Database', system_log: 'System log', camera_clips: 'Camera videos', tuya_restore: 'Tuya Local', file_leftovers: 'Leftover files', leftovers: 'Leftover entities', backups: 'Old backups' };
+  const STEP_NAMES = { database: 'Database', system_log: 'System log', leftovers: 'Leftover entities', backups: 'Old backups' };
   const steps = [...want].map((k) => STEP_NAMES[k]).filter(Boolean).concat(extras.length ? ['Your scripts'] : []);
   if (steps.length) seq.push({ alias: 'Start: what this cleanup will do, and a clean slate for the summary',
     variables: { videos: 0, r: { tuya: [], entries: [], devices: [], errors: [] }, found: { count: 0, report: 0, mb: 0, failed: false }, cleaned: { count: 0, errors: 0, message: '' }, leftovers: [] } },
   say(`The system cleanup started.\nSteps: ${steps.join(' · ')}`));
   if (want.has('database')) seq.push({ alias: 'Compact the database', action: 'recorder.purge', data: { repack: true, apply_filter: true }, continue_on_error: true });
   if (want.has('system_log')) seq.push({ alias: 'Clear the system log', action: 'system_log.clear', continue_on_error: true });
-  // Any camera's saved videos older than the hours chosen in the editor.
-  if (want.has('camera_clips')) seq.push({ alias: 'Delete old camera videos (any camera)', action: 'shell_command.camera_clips_cleanup', data: { hours: Number(c.camera_clip_hours ?? 24) }, response_variable: 'clips', continue_on_error: true },
-    { variables: { videos: "{{ (clips.stdout | default('')).split('\\n') | select | list | count if clips is defined and clips.returncode == 0 else 0 }}" } });
-  if (want.has('tuya_restore')) seq.push({ alias: 'Tuya Local: put back custom device configs', sequence: tuyaSteps(true) });
-  if (want.has('file_leftovers')) seq.push({ alias: leftoverMode(c) === 'auto' ? 'Removed apps & integrations: scan, then delete their leftovers' : 'Removed apps & integrations: scan, then ask before deleting their leftovers', sequence: filesSteps(true) });
   extras.forEach((id) => seq.push({ alias: `Run ${id}`, action: 'script.turn_on', target: { entity_id: id }, continue_on_error: true }));
   if (want.has('leftovers')) {
     seq.push({ alias: 'Leftover entities: counted for the summary', variables: { leftovers: LEFTOVER_TEMPLATE } });
@@ -618,8 +428,7 @@ const cleanupScript = (c, hass) => {
     alias: `${labelOf(c)} - Clean Up`, icon: 'mdi:broom', mode: 'queued', max: 3, trace: { stored_traces: 20 },
     description: `Made by the Raspberry Pi card from its Maintenance options (change them in the card editor, not here): ${[...want].join(', ') || 'none'}${c.cleanup_extra?.length ? `, plus ${c.cleanup_extra.join(', ')}` : ''}.${want.has('backups') ? ` Old backups: Home Assistant keeps the newest ${c.keep_backups ?? 3} automatic backups.` : ''}`,
     fields: { weekly: { name: 'Scheduled run', description: 'Set when the scheduled cleanup runs it.', selector: { boolean: {} } },
-      only: { name: 'Only', description: 'ram: only Free up RAM (the card\'s RAM button). tuya: only put back the Tuya Local configs. files_scan: only scan for leftover files. files_clean: only delete the leftover files the last scan found. Empty: the full cleanup.', selector: { select: { options: ['ram', 'tuya', 'files_scan', 'files_clean'] } } },
-      wait: { name: 'Wait', description: 'Seconds to wait first (tuya after a start).', selector: { number: { min: 0, max: 300, unit_of_measurement: 's' } } },
+      only: { name: 'Only', description: 'ram: only Free up RAM; empty: full cleanup.', selector: { select: { options: ['ram'] } } },
       apps: { name: 'Apps', description: 'Free up RAM: the apps to stop (the card fills this in from what is running).', selector: { object: {} } } },
     sequence: seq,
   };
@@ -820,6 +629,7 @@ class RaspberryPiCard extends HTMLElement {
     if (RP_KEEP) { this._section = RP_KEEP.section ?? this._section; this._sheet = RP_KEEP.sheet; this._fixMsg = RP_KEEP.msg; RP_KEEP = undefined; }
     this._built = false;
     this._detected = undefined;
+    this._scheduleRead = false;
   }
 
   set hass(hass) {
@@ -832,7 +642,7 @@ class RaspberryPiCard extends HTMLElement {
     this._c = this._c ?? { ...this._config };
     if (!this._built) this._build();
     this._loadInfo();
-    this._selfHeal();
+    this._readOwnSchedule();
     // Home Assistant hands every card a new hass on each state change in the house (several times a second);
     // redraw only when something this card shows changed (pop-ups too). The 30-second tick keeps the uptime moving.
     if (this._root && !this._changed(hass)) return;
@@ -887,46 +697,12 @@ class RaspberryPiCard extends HTMLElement {
       }
       const apps = (await ws({ type: 'supervisor/api', endpoint: '/addons', method: 'get' }))?.addons ?? [];
       for (const a of apps.filter((x) => x.state === 'error')) list.push({ group: 'Apps', icon: 'mdi:puzzle-remove-outline', title: a.name, detail: 'The app stopped with an error · tap to open it', level: 'danger', path: `/hassio/addon/${a.slug}/info`, fix: { kind: 'app', arg: a.slug, label: 'Start' } });
-      const scanned = force && h.services?.shell_command?.leftover_scan ? await this._scanFiles() : undefined;
-      if (scanned) this._deleted = deletedOf((await h.callWS({ type: 'persistent_notification/get' }).catch(() => []))?.find?.((n) => n.notification_id === DELETED_NOTE));
-      const note = scanned ?? (await new Promise((resolve) => {
-        if (!h.connection?.subscribeMessage) return resolve(undefined);
-        let unsub;
-        const done = (v) => { resolve(v); Promise.resolve(unsub).then((u) => u?.()).catch(() => {}); };
-        unsub = h.connection.subscribeMessage((m) => { this._deleted = deletedOf(m?.notifications?.[DELETED_NOTE]); done(m?.notifications?.leftover_cleanup); }, { type: 'persistent_notification/subscribe' }).catch(() => done(undefined));
-        setTimeout(() => done(undefined), 4000);
-      }));
-      let deletable = false;
-      if (note?.message) for (const raw of String(note.message).split('\n')) {
-        const line = raw.replace(/^[•\-\s]+/, '').trim();
-        if (!line || line === 'Nothing to clean.') continue;
-        if (/:$/.test(line)) { deletable = /^Can be deleted/i.test(line); continue; }
-        const [title, ...rest] = line.split(': ');
-        const why = rest.join(': ') || 'Found by the leftover scan';
-        const path = title.replace(/\s*\([\d.]+ MB\)$/, '');
-        const fix = deletable ? undefined : /dashboard resource/.test(why) ? { kind: 'resource', arg: path, label: 'Remove' } : /Marketplace|HACS/.test(why) ? { kind: 'open', arg: '/hacs/dashboard', label: 'Open' } : undefined;
-        // Files that can be deleted go to the list on the Clean up button; what needs your own action stays an alert.
-        if (deletable) { files.push({ path: title.replace(/\s*\([\d.]+ MB\)$/, ''), size: (title.match(/\(([\d.]+ MB)\)$/) ?? [])[1], why }); continue; }
-        list.push({ group: deletable ? 'Leftover files to delete' : 'Leftover files', icon: 'mdi:file-alert-outline', title, detail: why.replace(/ - remove it in Dashboards > Resources$/, ''), level: 'warn', fix, groupFix: deletable && h.services?.shell_command?.leftover_clean ? { kind: 'files', arg: '', label: 'Delete all' } : undefined });
-      }
     } catch (e) { /* show what was found */ }
     this._problems = list;
     this._files = files;
     this._pbAt = Date.now(); this._pbBusy = false;
     if (this._pbAgain) { this._pbAgain = false; return this._findProblems(true); }
     this._render();
-  }
-
-  /** Runs the leftover file scan (systems that have it) and keeps its Home Assistant notification up to date. */
-  async _scanFiles() {
-    const h = this._hass;
-    try {
-      const r = await h.callWS({ type: 'call_service', domain: 'shell_command', service: 'leftover_scan', service_data: {}, return_response: true });
-      const out = JSON.parse(r?.response?.stdout || '{}');
-      if ((out.count ?? 0) + (out.report ?? 0) > 0) await h.callService('persistent_notification', 'create', { notification_id: 'leftover_cleanup', title: '⚙️ System Notification', message: out.message });
-      else await h.callService('persistent_notification', 'dismiss', { notification_id: 'leftover_cleanup' });
-      return { message: out.message ?? '' };
-    } catch (e) { return undefined; }
   }
 
   /** Fix buttons: first tap arms, a second tap within 4 s fixes. */
@@ -945,6 +721,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   async _fix(kind, arg) {
+    if (!this._hass?.user?.is_admin || ['files', 'file', 'deleted'].includes(kind)) return;
     const h = this._hass;
     this._fixing = `${kind}:${arg}`; this._fixMsg = undefined; this._render();
     try {
@@ -960,30 +737,6 @@ class RaspberryPiCard extends HTMLElement {
         const res = (await h.callWS({ type: 'lovelace/resources' })).filter((x) => String(x.url).split('?')[0] === arg);
         for (const x of res) await h.callWS({ type: 'lovelace/resources/delete', resource_id: x.id });
         this._fixMsg = res.length ? `The dashboard resource ${arg} was removed.` : 'That resource was already gone.';
-      } else if (kind === 'files') {
-        const r = await h.callWS({ type: 'call_service', domain: 'shell_command', service: 'leftover_clean', service_data: {}, return_response: true });
-        const out = JSON.parse(r?.response?.stdout || '{}');
-        // What was deleted moves straight into "Deleted last time" (no message line that comes and goes).
-        if ((out.count ?? 0) > 0) {
-          await h.callService('persistent_notification', 'create', { notification_id: DELETED_NOTE, title: '⚙️ System Notification', message: out.message });
-          this._deleted = deletedOf({ message: out.message, created_at: new Date().toISOString() });
-          this._files = [];
-        } else this._fixMsg = out.errors ? 'The leftover files could not be deleted.' : 'Nothing was deleted: the files changed since the scan.';
-      } else if (kind === 'file') {
-        // One item: the helper deletes only the paths in leftover_cleanup_only.txt (and only if the scan still finds them).
-        const fe = await fileEditor(h);
-        if (!String((await fe.get('scripts/leftover_cleanup.py')) ?? '').includes('leftover_cleanup_only.txt')) throw new Error('the scan helper is out of date, open the card again and retry');
-        await fe.save('scripts/leftover_cleanup_only.txt', `${arg}\n`);
-        const r = await h.callWS({ type: 'call_service', domain: 'shell_command', service: 'leftover_clean', service_data: {}, return_response: true });
-        const out = JSON.parse(r?.response?.stdout || '{}');
-        const shown = arg.startsWith('/') ? arg : `/config/${arg}`;
-        if ((out.count ?? 0) > 0) {
-          // Added to what was deleted last time, so items deleted one by one stay listed together.
-          const paths = [shown, ...(this._deleted?.paths ?? []).filter((x) => x !== shown)];
-          await h.callService('persistent_notification', 'create', { notification_id: DELETED_NOTE, title: '⚙️ System Notification', message: `Deleted ${paths.length} item(s).\n${paths.map((x) => `• ${x}`).join('\n')}` });
-          this._deleted = { paths, at: new Date().toISOString() };
-        } else this._fixMsg = `${shown} wasn't deleted: it changed since the scan.`;
-        this._files = (this._files ?? []).filter((f) => f.path !== arg);
       } else if (kind === 'deleted') {
         await h.callService('persistent_notification', 'dismiss', { notification_id: DELETED_NOTE });
         this._deleted = undefined;
@@ -1057,27 +810,21 @@ class RaspberryPiCard extends HTMLElement {
 
   /** Saves the schedule (automation and the card's settings on the dashboard), then closes the pop-up. */
   async _saveSchedules(list) {
+    if (!this._hass?.user?.is_admin) return;
     const h = this._hass;
     this._saving = true; this._render();
     try {
       const next = { ...(this._raw ?? this._config), weekly_cleanup: list.some((x) => x.enabled), cleanup_schedules: list.map((x) => ({ days: x.days, time: x.time, enabled: x.enabled })) };
-      const out = await setupMaintenance(h, next);
-      const path = location.pathname.split('/')[1];
-      const url_path = path && path !== 'lovelace' ? path : null;
-      const cfg = await h.callWS({ type: 'lovelace/config', url_path });
-      // This card in the dashboard: the one with the same settings, or the only Raspberry Pi card there.
-      const mine = JSON.stringify(this._raw ?? this._config), found = [];
-      const walk = (o) => { if (!o || typeof o !== 'object') return; if (o.type === this._config.type) found.push(o); Object.values(o).forEach(walk); };
-      walk(cfg);
-      const target = found.find((o) => JSON.stringify(o) === mine) ?? (found.length === 1 ? found[0] : undefined);
-      this._raw = out; this._config = { section: 'system', ...out }; this._c = { ...(this._detected ?? {}), ...this._config };
+      const url = `config/automation/config/${SETUP_IDS.automation}`;
+      const current = await h.callApi('GET', url);
+      if (!String(current.description ?? '').startsWith('Made by the Raspberry Pi card:')) throw new Error('Set up Maintenance in the card editor first.');
+      const c = { ...this._c, ...next, cleanup_script: this._c.cleanup_script };
+      const parts = next.weekly_cleanup ? healthParts(c, 'cleanup', h) : { triggers: [] };
+      const updated = mergeParts(current, parts, 'cleanup');
+      await h.callApi('POST', url, updated);
+      this._c = { ...this._c, cleanup_schedules: next.cleanup_schedules, weekly_cleanup: next.weekly_cleanup };
       this._saving = false; this._draft = undefined; this._sheet = undefined; this._fixMsg = undefined;
       this._render();
-      if (target) {
-        Object.keys(target).forEach((k) => delete target[k]); Object.assign(target, out);
-        RP_KEEP = { section: this._section };
-        await h.callWS({ type: 'lovelace/config/save', url_path, config: cfg });
-      }
     } catch (e) { this._saving = false; this._fixMsg = `Saving failed: ${e?.message ?? e?.body?.message ?? e}`; this._render(); }
   }
 
@@ -1139,8 +886,9 @@ class RaspberryPiCard extends HTMLElement {
 
   /** Free up RAM: stops the running apps that nothing in the house depends on (see spareApp), worked out from the
    *  system each time; no list is kept anywhere. */
-  _spareApps() { return (this._apps ?? []).filter((a) => a.spare); }
+  _spareApps() { const chosen = new Set(this._c?.ram_apps ?? []); return (this._apps ?? []).filter((a) => a.spare && chosen.has(a.slug)); }
   async _freeRam() {
+    if (!this._hass?.user?.is_admin) return;
     const run = this._spareApps();
     this._appStopping = 'all'; this._fixMsg = undefined; this._render();
     let n = 0, freed = 0;
@@ -1155,7 +903,7 @@ class RaspberryPiCard extends HTMLElement {
         n++; freed += a.mem;
       } catch (e) { /* the next one */ }
     }
-    this._fixMsg = run.length ? `Stopped ${n} of ${run.length} app${run.length > 1 ? 's' : ''} · about ${bytesText(freed / 1048576)} freed.` : 'Every running app is a service the house uses, so there is nothing to stop.';
+    this._fixMsg = run.length ? `Stopped ${n} of ${run.length} app${run.length > 1 ? 's' : ''} · about ${bytesText(freed / 1048576)} freed.` : 'No eligible apps selected. Set the allowed app slugs in the card editor.';
     this._appStopping = undefined;
     await this._loadApps(true);
   }
@@ -1243,43 +991,19 @@ class RaspberryPiCard extends HTMLElement {
     return sheet('Health alerts', 'data-close="1"', body);
   }
 
-  /** The list on the Clean up button: the leftover files waiting to be deleted, and what was deleted last time. */
-  _filesHtml() {
-    const btn = (f) => { const key = `${f.kind}:${f.arg}`, busy = this._fixing === key, armed = this._fixArmed === key;
-      return `<button type="button" class="fix ${armed ? 'armed' : ''}" data-fix="${esc(f.kind)}" data-arg="${esc(f.arg)}" ${busy ? 'disabled' : ''}>${busy ? 'Working…' : armed ? 'Tap again' : esc(f.label)}</button>`; };
-    const row = (icon, title, detail, cls = '', action = '') => `<div class="tile ${cls}"><ha-icon icon="${icon}"></ha-icon><div><span class="v">${esc(title)}</span><span class="k">${esc(detail)}</span></div>${action}</div>`;
-    const files = this._files, gone = this._deleted;
-    const when = gone?.at ? new Date(gone.at).toLocaleString(this._hass?.locale?.language, { dateStyle: 'short', timeStyle: 'short' }) : '';
-    const full = (p) => (p.startsWith('/') ? p : `/config/${p}`);
-    const canDelete = this._hass?.services?.shell_command?.leftover_clean;
-    const waiting = files === undefined ? '<p class="note">Checking for leftover files…</p>' : files.length
-      ? `<div class="gh"><h3>To delete (${files.length})</h3>${canDelete ? btn({ kind: 'files', arg: '', label: 'Delete all' }) : ''}</div>` +
-        files.map((f) => row('mdi:file-alert-outline', full(f.path), [f.size, f.why].filter(Boolean).join(' · '), 'warn', canDelete ? btn({ kind: 'file', arg: f.path, label: 'Delete' }) : '')).join('')
-      : '<p class="note">No leftover files to delete.</p>';
-    const deleted = gone ? `<div class="gh"><h3>Deleted last time (${gone.paths.length})</h3>${btn({ kind: 'deleted', arg: '', label: 'Clear' })}</div>` +
-      gone.paths.map((p) => row('mdi:delete-outline', p, when ? `Deleted · ${when}` : 'Deleted')).join('') : '';
-    return sheet('Leftover files', 'data-close="1"', (this._fixMsg ? `<p class="msg">${esc(this._fixMsg)}</p>` : '') + waiting + deleted);
-  }
+  _filesHtml() { return sheet('File maintenance', 'data-close="1"', '<p class="note">File cleanup is no longer performed by this card.</p>'); }
 
   _s(id) { return id ? this._hass?.states[id] : undefined; }
 
-  /** Once per load: when something a ticked option needs became available (e.g. after a restart) or the card was updated, rebuild the cleanup script and its helpers.
-   *  Admins only; anything that fails is left as it is. */
-  async _selfHeal() {
-    if (this._healed || !this._hass?.user?.is_admin || !this._config?.maintenance || !this._detected) return;
-    this._healed = true;
+  async _readOwnSchedule(force = false) {
+    if (!this._hass?.user?.is_admin || !this._config?.maintenance || (!force && this._scheduleRead)) return;
+    this._scheduleRead = true;
     try {
-      const c = { ...this._detected, ...(this._raw ?? this._config) };
-      const cur = await this._hass.callApi('GET', `config/script/config/${SETUP_IDS.script}`);
-      const next = cleanupScript(c, this._hass);
-      // A name the card gave it before ("Raspberry Pi 5 - Clean Up") becomes "System - Clean Up"; a name of your own is kept.
-      if (cur.alias && !/^.+ - Clean Up$/.test(cur.alias)) next.alias = cur.alias;
-      const pick = (x) => JSON.stringify([x.alias, x.sequence, x.mode, x.max, x.trace, x.fields]);
-      if (pick(cur) !== pick(next)) await this._hass.callApi('POST', `config/script/config/${SETUP_IDS.script}`, next);
-      await renameOwn(this._hass, c);
-      // The scan helpers the card installed are brought up to the version this card carries (yours are never touched).
-      await refreshHelpers(this._hass).catch(() => {});
-    } catch (e) { /* not set up yet, or no rights: nothing to do */ }
+      const auto = await this._hass.callApi('GET', `config/automation/config/${SETUP_IDS.automation}`);
+      const list = (auto.triggers ?? auto.trigger ?? []).filter(t => /^rpi_(s\d+_)?weekly_cleanup$/.test(t.id ?? '') && t.trigger === 'time').map(t => ({ days: cleanupDays(t.weekday), time: String(t.at).slice(0, 5), enabled: true }));
+      this._c = { ...this._c, cleanup_schedules: list, weekly_cleanup: list.length > 0 };
+      this._render();
+    } catch (e) { /* no own automation yet */ }
   }
 
   /** Board, OS and disk info. Hardware info works for everyone; the Supervisor part needs an admin. */
@@ -1346,7 +1070,7 @@ class RaspberryPiCard extends HTMLElement {
       const sh = ev.target.closest('[data-sheet]')?.dataset.sheet;
       if (sh === 'health' || sh === 'files') return this._openSheet(sh);
       if (sh === 'ram') { this._sheet = 'ram'; this._fixMsg = undefined; this._loadApps(true); return this._render(); }
-      if (sh === 'schedule') { this._sheet = 'schedule'; this._fixMsg = undefined; this._draft = undefined; return this._render(); }
+      if (sh === 'schedule') { this._sheet = 'schedule'; this._fixMsg = undefined; this._draft = undefined; this._readOwnSchedule(true); return this._render(); }
       if (sh === 'software') { this._sheet = 'software'; this._fixMsg = undefined; return this._render(); }
       const path = ev.target.closest('.tile')?.dataset.path;
       if (path) { history.pushState(null, '', path); window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } })); return; }
@@ -1406,12 +1130,12 @@ class RaspberryPiCard extends HTMLElement {
 
   /** The one cleanup button: disables leftover entities (when chosen), then runs the cleanup script. */
   async _cleanup(script) {
-    const want = Array.isArray(this._c.cleanup) ? this._c.cleanup : DEFAULT_CLEANUP;
-    if (want.includes('leftovers')) {
-      try {
-        const ids = JSON.parse(String(await this._hass.callApi('POST', 'template', { template: LEFTOVER_TEMPLATE.replace('{{ ns.l }}', '{{ ns.l | tojson }}') })).trim() || '[]');
-        for (const id of ids) await this._hass.callWS({ type: 'config/entity_registry/update', entity_id: id, disabled_by: 'user' }).catch(() => {});
-      } catch (e) { /* the script still runs */ }
+    if (!this._hass?.user?.is_admin) return;
+    if (script === `script.${SETUP_IDS.script}`) {
+      const current = await this._hass.callApi('GET', `config/script/config/${SETUP_IDS.script}`).catch(() => undefined);
+      if (!current || /shell_command\.(camera_clips_cleanup|leftover_clean|tuya_local_custom_sync)/.test(JSON.stringify(current))) {
+        this._error = 'Reapply Maintenance in the card editor before running cleanup.'; this._render(); return;
+      }
     }
     this._hass.callService('script', 'turn_on', { entity_id: script }).catch((e) => { this._error = e?.message ?? String(e); this._render(); });
   }
@@ -1608,12 +1332,10 @@ const RP_SCHEMA = [
   { name: 'maintenance', selector: { boolean: {} } },
   { type: 'expandable', name: '', title: 'Maintenance: buttons, alerts and weekly cleanup', maintenance: true, schema: [
     { name: 'cleanup', selector: { select: { multiple: true, mode: 'list', options: 'CLEANUP_OPTIONS' } } },
-    { name: 'tuya_restore_scope', selector: { select: { mode: 'dropdown', options: [{ value: 'in_use', label: 'Every config the Tuya Local devices use, plus my folder' }, { value: 'folder', label: 'Only the configs in my folder' }] } } },
-    { name: 'leftover_files', selector: { select: { mode: 'dropdown', options: [{ value: 'ask', label: 'Ask first (a Delete button on the phone, or the list on the Clean up button)' }, { value: 'auto', label: 'Delete them by themselves' }] } } },
     { type: 'grid', name: '', schema: [
       { name: 'keep_backups', selector: { number: { min: 1, max: 20, step: 1, mode: 'box' } } },
-      { name: 'camera_clip_hours', selector: { number: { min: 1, max: 720, step: 1, mode: 'box', unit_of_measurement: 'h' } } },
     ] },
+    { name: 'ram_apps', selector: { select: { multiple: true, custom_value: true, options: [] } } },
     { name: 'cleanup_extra', selector: { entity: { multiple: true, domain: 'script' } } },
     { type: 'grid', name: '', schema: [
       { name: 'alerts', selector: { boolean: {} } },
@@ -1688,7 +1410,7 @@ class RaspberryPiCardEditor extends HTMLElement {
       // Extras some cleanup options need (scripts, shell commands): status, an Add button and a Restart button.
       this._extras = document.createElement('div');
       this._extras.style.cssText = 'margin-top:12px;padding:12px;border:1px solid var(--divider-color);border-radius:12px;display:none;font-size:13px';
-      this._extras.addEventListener('click', (ev) => { const b = ev.target.closest('button[data-x]'); if (b && !b.disabled) this._extraTap(b.dataset.x); });
+      this._extras.addEventListener('click', (ev) => { const b = ev.target.closest('button[data-x]'); if (b && !b.disabled) void 0; });
       this.appendChild(this._extras);
       this._note = document.createElement('div');
       this._note.style.cssText = 'margin-top:12px;color:var(--secondary-text-color);font-size:13px';
@@ -1707,76 +1429,19 @@ class RaspberryPiCardEditor extends HTMLElement {
 
   _changed() { this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: this._config }, bubbles: true, composed: true })); }
 
-  /** The extras panel: what this system can add for the cleanup options, and whether it's there. */
-  async _loadExtras(force) {
-    if (this._xBusy || (!force && this._xList)) return;
-    this._xBusy = true;
-    try { this._xList = await helperStatus(this._hass); } catch (e) { this._xList = []; }
-    this._xBusy = false;
-    this._renderExtras();
-  }
-  _renderExtras() {
-    const box = this._extras;
-    if (!box) return;
-    if (!this._config.maintenance) { box.style.display = 'none'; return; }
-    this._loadExtras();
-    // Only the ticked options; shown while one of them still needs a restart (or adding it failed).
-    const want = Array.isArray(this._config.cleanup) ? this._config.cleanup : defaultCleanup(this._hass);
-    const list = (this._xList ?? []).filter((x) => want.includes(x.key));
-    if (!list.some((x) => x.state !== 'ready') && !this._xMsg) { box.style.display = 'none'; return; }
-    box.style.display = '';
-    const icon = { ready: ['mdi:check-circle', 'var(--success-color, #3fb950)', 'Ready'], restart: ['mdi:restart', 'var(--warning-color, #f0a530)', 'Added · restart Home Assistant to use it'], missing: ['mdi:plus-circle-outline', 'var(--secondary-text-color)', 'Not on this system yet'] };
-    const missing = list.filter((x) => x.state === 'missing'), restart = list.some((x) => x.state === 'restart') || this._xRestart;
-    const btn = (x, label, primary) => `<button type="button" data-x="${x}" ${this._xWorking ? 'disabled' : ''} style="font:inherit;font-weight:600;padding:8px 14px;border-radius:999px;cursor:pointer;border:1px solid var(--primary-color);${primary ? 'background:var(--primary-color);color:var(--text-primary-color,#fff)' : 'background:transparent;color:var(--primary-color)'}">${label}</button>`;
-    const html = `<div style="font-weight:600;margin-bottom:6px">What the ticked cleanup options need</div>
-      ${list.map((x) => `<div style="display:flex;align-items:center;gap:8px;padding:4px 0"><ha-icon icon="${icon[x.state][0]}" style="color:${icon[x.state][1]};--mdc-icon-size:18px"></ha-icon><span style="flex:1">${esc(x.label)}<br><small style="color:var(--secondary-text-color)">${esc(icon[x.state][2])}${x.state === 'missing' && x.note ? ` · ${esc(x.note)}` : ''}</small></span></div>`).join('')}
-      ${this._xMsg ? `<div style="margin:8px 0 0;color:var(--secondary-text-color)">${esc(this._xMsg)}</div>` : ''}
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
-        ${missing.length ? btn('add', this._xWorking === 'add' ? 'Adding…' : 'Try again', true) : ''}
-        ${restart ? btn('restart', this._xArmed ? 'Tap again to restart' : 'Restart Home Assistant', !missing.length) : ''}
-      </div>
-      <div style="margin-top:8px;color:var(--secondary-text-color);font-size:12px">Ticking an option adds what it needs through the File editor app: the scripts go to the scripts folder and the commands to configuration.yaml (a backup is kept). Unticked options add nothing, and nothing that is already there is changed.</div>`;
-    if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; }
-  }
-  async _extraTap(act) {
-    if (act === 'restart') {
-      if (!this._xArmed) { this._xArmed = true; clearTimeout(this._xTimer); this._xTimer = setTimeout(() => { this._xArmed = false; this._renderExtras(); }, 4000); return this._renderExtras(); }
-      this._xArmed = false;
-      this._xMsg = 'Restarting Home Assistant… the new options show up in the list above when it is back.';
-      this._renderExtras();
-      return this._hass.callService('homeassistant', 'restart').catch(() => {});
-    }
-    if (act === 'add') {
-      this._xWorking = 'add'; this._xMsg = undefined; this._renderExtras();
-      try {
-        const want = Array.isArray(this._config.cleanup) ? this._config.cleanup : defaultCleanup(this._hass);
-        const keys = (this._xList ?? []).filter((x) => x.state === 'missing' && want.includes(x.key)).map((x) => x.key);
-        const r = await installHelpers(this._hass, keys);
-        this._xRestart = true;
-        this._xMsg = r.added ? `Added. Restart Home Assistant once to start using them; then tick them in the list above.${keys.includes('tuya_restore') ? ' Put your own Tuya Local device configs (.yaml) in the tuya_local_custom folder.' : ''}` : 'Everything was already there. Restart Home Assistant to load it.';
-      } catch (e) { this._xMsg = `Couldn't add them: ${e?.message ?? e}. You can add them by hand (see the card's README).`; }
-      this._xWorking = undefined;
-      await this._loadExtras(true);
-    }
-  }
+  _renderExtras() { if (this._extras) this._extras.style.display = 'none'; }
 
   async _apply(on) {
     this._busy = true;
     this._note.textContent = on ? 'Setting up maintenance…' : 'Taking the maintenance alerts out…';
     try {
       if (on) {
-        // Ticked options that need a script or shell command this system doesn't have yet: add them now (unticked ones add nothing).
-        const want = Array.isArray(this._config.cleanup) ? this._config.cleanup : defaultCleanup(this._hass);
-        const status = await helperStatus(this._hass).catch(() => []);
-        const keys = status.filter((x) => x.state === 'missing' && want.includes(x.key)).map((x) => x.key);
-        if (keys.length) {
-          this._note.textContent = 'Adding what the ticked options need…';
-          try { const r = await installHelpers(this._hass, keys); if (r.added || keys.length) { this._xRestart = true; this._xMsg = `Added what ${keys.length > 1 ? 'these options need' : 'this option needs'}. Restart Home Assistant once to start using ${keys.length > 1 ? 'them' : 'it'}.${keys.includes('tuya_restore') ? ' Put your own Tuya Local device configs (.yaml) in the tuya_local_custom folder.' : ''}`; } }
-          catch (e) { this._xMsg = `Couldn't add what the ticked options need: ${e?.message ?? e}.`; }
-          await this._loadExtras(true);
+        const current = await this._hass.callApi('GET', `config/automation/config/${SETUP_IDS.automation}`).catch(() => undefined);
+        if (current && String(current.description ?? '').startsWith('Made by the Raspberry Pi card:')) {
+          const triggers = (current.triggers ?? current.trigger ?? []).filter(t => /^rpi_(s\d+_)?weekly_cleanup$/.test(t.id ?? '') && t.trigger === 'time');
+          this._config = { ...this._config, cleanup_schedules: triggers.map(t => ({ days: cleanupDays(t.weekday), time: String(t.at).slice(0, 5), enabled: true })) };
         }
       }
-      if (on) await refreshHelpers(this._hass).catch(() => {});
       const next = on ? await setupMaintenance(this._hass, this._config) : await teardownMaintenance(this._hass, this._config);
       this._config = { ...this._config, ...next };
       this._changed();
@@ -1788,9 +1453,6 @@ class RaspberryPiCardEditor extends HTMLElement {
 }
 RaspberryPiCard.setupMaintenance = setupMaintenance;
 RaspberryPiCard.teardownMaintenance = teardownMaintenance;
-RaspberryPiCard.helperStatus = helperStatus;
-RaspberryPiCard.installHelpers = installHelpers;
-RaspberryPiCard.refreshHelpers = refreshHelpers;
 
 if (!customElements.get('raspberry-pi-card')) customElements.define('raspberry-pi-card', RaspberryPiCard);
 if (!customElements.get('raspberry-pi-card-editor')) customElements.define('raspberry-pi-card-editor', RaspberryPiCardEditor);

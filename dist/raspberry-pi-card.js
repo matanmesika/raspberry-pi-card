@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '2.1.0';
+const CARD_VERSION = '2.1.1';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -248,7 +248,7 @@ const syncWheel = (root) => {
       const width = pop.offsetWidth;
       const center = field.left + field.width / 2 - parent.left - container.clientLeft + container.scrollLeft;
       pop.style.left = Math.max(0, Math.min(center - width / 2, container.clientWidth - width)) + 'px';
-      pop.style.top = (field.bottom - parent.top - container.clientTop + container.scrollTop) + 'px';
+      if (!container.matches?.('.times, .setrow')) pop.style.top = (field.bottom - parent.top - container.clientTop + container.scrollTop) + 'px';
     }
   }
   root?.querySelectorAll?.('.wheel-col').forEach((col) => {
@@ -582,7 +582,7 @@ const STYLE = `
   .setrow input[type=time] { min-width: 132px; min-height: 40px; padding: 6px 10px; border: var(--rp-bw) solid var(--rp-line); border-radius: max(4px, calc(var(--rp-r) - 4px)); background: var(--rp-fill); color: var(--rp-text); font: inherit; font-size: 15px; font-weight: 600; color-scheme: light dark; box-sizing: border-box; }
   .wheel-pop { position:absolute;top:0;left:0;box-sizing:border-box; z-index: 30; width: 230px; max-width: 100%; padding: 6px; border: 1px solid var(--rp-line); border-radius: 18px; background: color-mix(in srgb, var(--primary-background-color, #111) 94%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: 0 14px 40px rgba(0, 0, 0, .45); animation: wheel-pop .14s ease-out; }
   .sheet:has(.wheel-pop){min-height:min(420px,100%)}
-  .wheel-pop.twelve-hour{width:290px}.wheel-pop .wheel-col[data-part="period"]{width:42px;font-size:16px}
+  .setrow:has(.wheel-pop){position:relative}.setrow .wheel-pop{top:calc(100% - 10px)}.wheel-pop.twelve-hour{width:290px}.wheel-pop .wheel-col[data-part="period"]{width:42px;font-size:16px}
   @keyframes wheel-pop { from { opacity: 0;  } }
   .time-wheel { position: relative; display: flex; align-items: center; justify-content: center; gap: 2px; height: 180px; margin: 0; border-radius: 14px; overflow: hidden; }
   .wheel-band { position: absolute; left: 4px; right: 4px; top: 72px; height: 36px; border-radius: 10px; background: color-mix(in srgb, var(--rp-text) 12%, transparent); pointer-events: none; }
@@ -893,8 +893,7 @@ class RaspberryPiCard extends HTMLElement {
     const clock = d.wheel ? timeWheel('start', d.time, undefined, this._c.time_format) : '';
     return sheet(d.item ? 'Edit schedule' : 'New schedule', 'data-sact="cancel"', msg +
       `<div class="setrow col"><span>Repeat<small>${d.days.length ? esc(daysText(d.days)) : 'Once at the next start time'}</small></span><div class="days">${DAYS.map(([v, short]) => `<button type="button" data-day="${v}" aria-pressed="${d.days.includes(v)}">${short}</button>`).join('')}</div></div>
-      <div class="setrow"><span>Start time</span><button type="button" class="time-field" data-sact="clock" aria-expanded="${!!d.wheel}" dir="ltr"><span class="time-text">${esc(formatScheduleTime(d.time, this._c.time_format))}</span><ha-icon icon="mdi:clock-outline"></ha-icon></button></div>
-      ${clock}
+      <div class="setrow"><span>Start time</span><button type="button" class="time-field" data-sact="clock" aria-expanded="${!!d.wheel}" dir="ltr"><span class="time-text">${esc(formatScheduleTime(d.time, this._c.time_format))}</span><ha-icon icon="mdi:clock-outline"></ha-icon></button>${clock}</div>
       <button type="button" class="save" data-sact="save" ${this._saving ? 'disabled' : ''}>${this._saving ? 'Saving…' : 'Save'}</button>
       ${d.item ? '<button type="button" class="fix" data-sact="remove">Delete schedule</button>' : ''}`);
   }

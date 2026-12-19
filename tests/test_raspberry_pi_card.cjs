@@ -264,3 +264,21 @@ test('explicit migration removes the legacy branch, preserves alerts, then adds 
   assert.equal(calls[1][2].timeslots[0].start,'03:30:00');
   assert.equal(card._schedules.length,1);
 });
+
+test('clock is flush below the active time button and follows its scroll container', () => {
+  const sync = get('syncWheel');
+  const container = {clientWidth: 300, clientLeft: 1, clientTop: 1, scrollLeft: 0, scrollTop: 0,
+    getBoundingClientRect: () => ({left: 10, top: 20})};
+  const pop = {parentElement: container, offsetParent: container, offsetWidth: 230, style: {}};
+  const anchor = {getBoundingClientRect: () => ({left: 30, width: 100, bottom: 100 - container.scrollTop})};
+  const root = {querySelector: s => s === '.wheel-pop' ? pop : anchor, querySelectorAll: () => []};
+  sync(root);
+  assert.equal(pop.style.top, '79px');
+  assert.equal(pop.style.left, '0px');
+  container.scrollTop = 45;
+  sync(root);
+  assert.equal(pop.style.top, '79px');
+  anchor.getBoundingClientRect = () => ({left: 210, width: 100, bottom: 55});
+  sync(root);
+  assert.equal(pop.style.left, '70px');
+});

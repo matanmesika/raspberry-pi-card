@@ -282,3 +282,41 @@ test('clock is flush below the active time button and follows its scroll contain
   sync(root);
   assert.equal(pop.style.left, '70px');
 });
+
+test('schedule editor has stable full-width start-only clock and keeps all days off', () => {
+  const card = new (elements.get('raspberry-pi-card'))();
+  card._hass = {user:{is_admin:true},services:{scheduler:{add:{}}},callWS(){}};
+  card._c = {maintenance:true,time_format:'24h'}; card._render = () => {};
+  card._schedAction('add');
+  const closed = card._scheduleHtml();
+  assert.match(closed,/data-kind="schedule-edit"/);
+  assert.match(closed,/class="schedule-time"/);
+  assert.equal((closed.match(/data-day="[^"]+" aria-pressed="false"/g)||[]).length,7);
+  assert.equal((closed.match(/class="time-field"/g)||[]).length,1);
+  card._schedAction('clock');
+  assert.match(card._scheduleHtml(),/data-kind="schedule-edit"/);
+  assert.match(card._scheduleHtml(),/class="schedule-time"[^]*class="wheel-pop wheel-start"/);
+  const styles = get('STYLE');
+  assert.match(styles,/\.sheet-layer\[data-kind=schedule-edit\]>.sheet\{height:min\(490px,100%\)/);
+  assert.match(styles,/\.schedule-time \.wheel-pop\{top:100%\}/);
+  assert.doesNotMatch(styles,/\.sheet:has\(\.wheel-pop\)/);
+});
+test('refresh of retired cleanup script only writes the owned script and never runs cleanup', async () => {
+  const card = new (elements.get('raspberry-pi-card'))();
+  const script='script.raspberry_pi_cleanup', writes=[];
+  let old={description:'Made by the Raspberry Pi card',alias:'Existing alias',sequence:[{action:'shell_command.camera_clips_cleanup'}]};
+  card._c={maintenance:true,cleanup_script:script,cleanup:['database'],notify:[]};
+  card._hass={user:{is_admin:true},states:{[script]:{state:'off'}},services:{recorder:{purge:{}}},callApi:async (verb,url,data)=>{
+    assert.equal(url,'config/script/config/raspberry_pi_cleanup');
+    if(verb==='POST'){writes.push(data);old=data;}return old;
+  },callService:()=>{throw new Error('Must not execute any service');}};
+  card._render=()=>{};card._readOwnSchedule=async()=>{};
+  await card._refreshScheduleScript();
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].alias,'Existing alias');
+  assert.match(JSON.stringify(writes[0]),/recorder.purge/);
+  assert.doesNotMatch(JSON.stringify(writes[0]),/shell_command\.camera_clips_cleanup/);
+  old={description:'Not owned'}; await card._refreshScheduleScript();
+  assert.equal(writes.length,1);
+  assert.match(card._fixMsg,/another configuration/);
+});

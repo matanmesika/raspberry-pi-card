@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '2.1.1';
+const CARD_VERSION = '2.1.2';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -248,7 +248,7 @@ const syncWheel = (root) => {
       const width = pop.offsetWidth;
       const center = field.left + field.width / 2 - parent.left - container.clientLeft + container.scrollLeft;
       pop.style.left = Math.max(0, Math.min(center - width / 2, container.clientWidth - width)) + 'px';
-      if (!container.matches?.('.times, .setrow')) pop.style.top = (field.bottom - parent.top - container.clientTop + container.scrollTop) + 'px';
+      if (!container.matches?.('.schedule-time')) pop.style.top = (field.bottom - parent.top - container.clientTop + container.scrollTop) + 'px';
     }
   }
   root?.querySelectorAll?.('.wheel-col').forEach((col) => {
@@ -581,8 +581,9 @@ const STYLE = `
   .setrow small { display: block; font-size: 12px; color: var(--rp-muted); margin-top: 2px; }
   .setrow input[type=time] { min-width: 132px; min-height: 40px; padding: 6px 10px; border: var(--rp-bw) solid var(--rp-line); border-radius: max(4px, calc(var(--rp-r) - 4px)); background: var(--rp-fill); color: var(--rp-text); font: inherit; font-size: 15px; font-weight: 600; color-scheme: light dark; box-sizing: border-box; }
   .wheel-pop { position:absolute;top:0;left:0;box-sizing:border-box; z-index: 30; width: 230px; max-width: 100%; padding: 6px; border: 1px solid var(--rp-line); border-radius: 18px; background: color-mix(in srgb, var(--primary-background-color, #111) 94%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: 0 14px 40px rgba(0, 0, 0, .45); animation: wheel-pop .14s ease-out; }
-  .sheet:has(.wheel-pop){min-height:min(420px,100%)}
-  .setrow:has(.wheel-pop){position:relative}.setrow .wheel-pop{top:calc(100% - 10px)}.wheel-pop.twelve-hour{width:290px}.wheel-pop .wheel-col[data-part="period"]{width:42px;font-size:16px}
+  .sheet-layer[data-kind=schedule-edit]{top:50%;bottom:auto;height:max(100%,min(502px,calc(100dvh - 96px)));box-sizing:border-box;transform:translateY(-50%)}
+  .sheet-layer[data-kind=schedule-edit]>.sheet{height:min(490px,100%);min-height:min(490px,100%)}
+  .sheet-layer[data-kind=schedule-edit] .setrow{min-height:0;padding:4px 0;border:0;gap:6px}.sheet-layer[data-kind=schedule-edit] .days button{border-radius:12px}.schedule-time{position:relative}.schedule-time .time-field{width:100%;justify-content:center;box-sizing:border-box}.schedule-time .wheel-pop{top:100%}.wheel-pop.twelve-hour{width:290px}.wheel-pop .wheel-col[data-part="period"]{width:42px;font-size:16px}
   @keyframes wheel-pop { from { opacity: 0;  } }
   .time-wheel { position: relative; display: flex; align-items: center; justify-content: center; gap: 2px; height: 180px; margin: 0; border-radius: 14px; overflow: hidden; }
   .wheel-band { position: absolute; left: 4px; right: 4px; top: 72px; height: 36px; border-radius: 10px; background: color-mix(in srgb, var(--rp-text) 12%, transparent); pointer-events: none; }
@@ -712,7 +713,7 @@ const R = 40, CIRC = 2 * Math.PI * R, ARC = CIRC * 0.75;
 const gaugeSvg = () => `<svg viewBox="0 0 100 92"><circle class="track" cx="50" cy="50" r="${R}" stroke-dasharray="${ARC} ${CIRC}" transform="rotate(135 50 50)"/><circle class="arc" cx="50" cy="50" r="${R}" stroke-dasharray="${ARC} ${CIRC}" stroke-dashoffset="${ARC}" transform="rotate(135 50 50)"/><text class="val" x="50" y="48">—</text><text class="unit" x="50" y="66">%</text></svg>`;
 
 // A pop-up: sits on the card, a Back button (data-close, or the given attribute to go one step back), title and body.
-const sheet = (title, back, body, overlay = "") => `<div class="sheet-layer" role="presentation"><button type="button" class="sheet-backdrop" data-close="1" aria-label="Close"></button>
+const sheet = (title, back, body, overlay = "", kind = "fit") => `<div class="sheet-layer" data-kind="${kind}" role="presentation"><button type="button" class="sheet-backdrop" data-close="1" aria-label="Close"></button>
       <section class="sheet" role="dialog" aria-label="${esc(title)}"><header><button type="button" class="back" ${back}><ha-icon icon="mdi:chevron-left"></ha-icon><span>Back</span></button><h2>${esc(title)}</h2></header>
       <div class="sheet-body">${body}</div>${overlay}</section></div>`;
 
@@ -879,7 +880,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   _scheduleHtml() {
-    const msg = this._fixMsg ? `<p class="msg">${esc(this._fixMsg)}</p>` : '';
+    const msg = this._fixMsg ? `<p class="msg">${esc(this._fixMsg)}</p>${this._fixMsg.includes('Reapply Maintenance') ? '<button class="save" data-sact="repair">Refresh cleanup script</button>' : ''}` : '';
     if (!this._hass?.user?.is_admin || !this._c.maintenance) return sheet('Scheduled cleanup', 'data-close="1"', '<p class="note">Enable Maintenance and use an administrator account to manage cleanup schedules.</p>');
     if (!schedulerAvailable(this._hass)) return sheet('Scheduled cleanup', 'data-close="1"', msg + '<p class="note">Install the Scheduler integration to create cleanup schedules. Existing legacy schedules are unchanged.</p>');
     if (this._scheduleLoading) return sheet('Scheduled cleanup', 'data-close="1"', '<p class="note">Loading schedules…</p>');
@@ -893,9 +894,9 @@ class RaspberryPiCard extends HTMLElement {
     const clock = d.wheel ? timeWheel('start', d.time, undefined, this._c.time_format) : '';
     return sheet(d.item ? 'Edit schedule' : 'New schedule', 'data-sact="cancel"', msg +
       `<div class="setrow col"><span>Repeat<small>${d.days.length ? esc(daysText(d.days)) : 'Once at the next start time'}</small></span><div class="days">${DAYS.map(([v, short]) => `<button type="button" data-day="${v}" aria-pressed="${d.days.includes(v)}">${short}</button>`).join('')}</div></div>
-      <div class="setrow"><span>Start time</span><button type="button" class="time-field" data-sact="clock" aria-expanded="${!!d.wheel}" dir="ltr"><span class="time-text">${esc(formatScheduleTime(d.time, this._c.time_format))}</span><ha-icon icon="mdi:clock-outline"></ha-icon></button>${clock}</div>
+      <div class="setrow col"><span>Start</span><div class="schedule-time"><button type="button" class="time-field" data-sact="clock" aria-expanded="${!!d.wheel}" dir="ltr"><span class="time-text">${esc(formatScheduleTime(d.time, this._c.time_format))}</span><ha-icon icon="mdi:clock-outline"></ha-icon></button>${clock}</div></div>
       <button type="button" class="save" data-sact="save" ${this._saving ? 'disabled' : ''}>${this._saving ? 'Saving…' : 'Save'}</button>
-      ${d.item ? '<button type="button" class="fix" data-sact="remove">Delete schedule</button>' : ''}`);
+      ${d.item ? '<button type="button" class="fix" data-sact="remove">Delete schedule</button>' : ''}`, '', 'schedule-edit');
   }
 
   _commitWheel() {
@@ -911,6 +912,7 @@ class RaspberryPiCard extends HTMLElement {
     const d = this._draft, item = (this._schedules || []).find(s => s.entity_id === id);
     if (act === 'reload') return this._readOwnSchedule(true);
     if (act === 'migrate') return this._migrateSchedules();
+    if (act === 'repair') return this._refreshScheduleScript();
     if (act === 'add') this._draft = { time: '03:30', days: [] };
     else if (act === 'edit' && item) this._draft = { item, time: item.timeslots[0].start.slice(0, 5), days: scheduleDays(item) };
     else if (act === 'toggle' && item) return this._scheduleChange(async () => this._hass.callService('switch', item.enabled === false ? 'turn_on' : 'turn_off', { entity_id: item.entity_id }));
@@ -935,6 +937,19 @@ class RaspberryPiCard extends HTMLElement {
     const current = await h.callApi('GET', `config/script/config/${SETUP_IDS.script}`);
     if (!String(current?.description || '').startsWith('Made by the Raspberry Pi card') || /shell_command\.(camera_clips_cleanup|leftover_clean|tuya_local_custom_sync)/.test(JSON.stringify(current))) throw new Error('Reapply Maintenance in the card editor before scheduling cleanup.');
     return script;
+  }
+
+  async _refreshScheduleScript() {
+    return this._scheduleChange(async () => {
+      const h = this._hass, script = this._c.cleanup_script;
+      if (!this._c.maintenance || script !== `script.${SETUP_IDS.script}` || h.states[script]?.state !== 'off') throw new Error('Cleanup script is running or unavailable.');
+      const url = `config/script/config/${SETUP_IDS.script}`, old = await h.callApi('GET', url);
+      if (!String(old?.description || '').startsWith('Made by the Raspberry Pi card')) throw new Error('Cleanup script belongs to another configuration.');
+      const next = cleanupScript(this._c, h);
+      if (old.alias) next.alias = old.alias;
+      await h.callApi('POST', url, next);
+      await this._validateScheduleScript();
+    });
   }
 
   async _saveSchedule(draft) {

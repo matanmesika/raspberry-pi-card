@@ -237,6 +237,20 @@ const timeWheel = (field, value, units = ['hours', 'min'], format = '24h', done 
 };
 // Puts each column on its selected value (after the form is drawn).
 const syncWheel = (root) => {
+  // Anchor the picker to the active field inside the scrolling schedule content.
+  // Clamp horizontally on small cards, rather than overflowing either side.
+  const pop = root?.querySelector?.('.wheel-pop');
+  const anchor = root?.querySelector?.('.time-field[aria-expanded="true"]');
+  if (pop?.parentElement && anchor) {
+    const container = pop.offsetParent;
+    if (container) {
+      const parent = container.getBoundingClientRect(), field = anchor.getBoundingClientRect();
+      const width = pop.offsetWidth;
+      const center = field.left + field.width / 2 - parent.left - container.clientLeft + container.scrollLeft;
+      pop.style.left = Math.max(0, Math.min(center - width / 2, container.clientWidth - width)) + 'px';
+      pop.style.top = (field.bottom - parent.top - container.clientTop + container.scrollTop) + 'px';
+    }
+  }
   root?.querySelectorAll?.('.wheel-col').forEach((col) => {
     const items = [...col.querySelectorAll('.wheel-item')];
     const on = items.findIndex((el) => el.classList.contains('on'));
@@ -531,7 +545,7 @@ const STYLE = `
   .back { display: inline-flex; align-items: center; gap: 2px; min-height: 34px; margin-inline-start: -6px; padding: 4px 12px 4px 4px; border: 0; border-radius: 999px; color: color-mix(in srgb, var(--rp-accent) 55%, var(--primary-text-color)); background: color-mix(in srgb, var(--rp-accent) 13%, transparent); font: inherit; font-weight: 600; cursor: pointer; }
   .back:hover { background: color-mix(in srgb, var(--rp-accent) 22%, transparent); }
   .back ha-icon { --mdc-icon-size: 22px; }
-  .sheet-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: auto; padding: 4px 14px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-content: start; grid-auto-rows: max-content; }
+  .sheet-body { position:relative; flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: auto; padding: 4px 14px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-content: start; grid-auto-rows: max-content; }
   .sheet-body h3 { margin: 10px 2px 2px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--rp-muted); }
   .sheet-body h3:first-child { margin-top: 2px; }
   .sheet-body .tile { background: var(--frosted-glass-control-surface, var(--rp-fill)); }
@@ -566,9 +580,10 @@ const STYLE = `
   .setrow > span { flex: 1; min-width: 0; }
   .setrow small { display: block; font-size: 12px; color: var(--rp-muted); margin-top: 2px; }
   .setrow input[type=time] { min-width: 132px; min-height: 40px; padding: 6px 10px; border: var(--rp-bw) solid var(--rp-line); border-radius: max(4px, calc(var(--rp-r) - 4px)); background: var(--rp-fill); color: var(--rp-text); font: inherit; font-size: 15px; font-weight: 600; color-scheme: light dark; box-sizing: border-box; }
-  .wheel-pop { position: absolute; top:50%;left:50%;transform:translate(-50%,-50%);box-sizing:border-box; z-index: 30; width: 230px; max-width: calc(100% - 18px); padding: 6px; border: 1px solid var(--rp-line); border-radius: 18px; background: color-mix(in srgb, var(--primary-background-color, #111) 94%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: 0 14px 40px rgba(0, 0, 0, .45); animation: wheel-pop .14s ease-out; }
+  .wheel-pop { position:absolute;top:0;left:0;box-sizing:border-box; z-index: 30; width: 230px; max-width: 100%; padding: 6px; border: 1px solid var(--rp-line); border-radius: 18px; background: color-mix(in srgb, var(--primary-background-color, #111) 94%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: 0 14px 40px rgba(0, 0, 0, .45); animation: wheel-pop .14s ease-out; }
+  .sheet:has(.wheel-pop){min-height:min(420px,100%)}
   .wheel-pop.twelve-hour{width:290px}.wheel-pop .wheel-col[data-part="period"]{width:42px;font-size:16px}
-  @keyframes wheel-pop { from { opacity: 0; transform: translate(-50%,calc(-50% - 4px)); } }
+  @keyframes wheel-pop { from { opacity: 0;  } }
   .time-wheel { position: relative; display: flex; align-items: center; justify-content: center; gap: 2px; height: 180px; margin: 0; border-radius: 14px; overflow: hidden; }
   .wheel-band { position: absolute; left: 4px; right: 4px; top: 72px; height: 36px; border-radius: 10px; background: color-mix(in srgb, var(--rp-text) 12%, transparent); pointer-events: none; }
   .wheel-col { position: relative; height: 180px; width: 44px; overflow-y: scroll; scroll-snap-type: y mandatory; overscroll-behavior: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch; -webkit-mask-image: linear-gradient(transparent, #000 30%, #000 70%, transparent); mask-image: linear-gradient(transparent, #000 30%, #000 70%, transparent); }
@@ -582,9 +597,6 @@ const STYLE = `
   .wheel-done:hover { box-shadow: var(--card-hover); }
   .time-field { min-height: 42px; border: var(--rp-bw) solid var(--rp-line); border-radius: 14px; color: var(--rp-text); background: var(--rp-fill); padding: 6px 10px; font: inherit; font-size: 18px; font-weight: 700; display:flex; align-items:center; gap:8px; cursor:pointer; }
   .time-field[aria-expanded=true] { border-color: var(--rp-accent); }
-  .wheel-screen { position:absolute; inset:0; z-index:29; background:transparent; border:0; cursor:default; }
-  .sheet:has(.wheel-pop) { min-height: min(265px, 100%); }
-  .wheel-pop { max-height:100%; overflow:auto; }
   .rp-schedule-row { display:flex; align-items:center; gap:8px; }
   .rp-schedule-row .setrow { flex:1; text-align:left; border:0; background:transparent; color:var(--rp-text); cursor:pointer; }
   .setrow.off { opacity: .45; pointer-events: none; }
@@ -878,12 +890,13 @@ class RaspberryPiCard extends HTMLElement {
       const rows = (this._schedules || []).map(item => `<div class="rp-schedule-row"><button type="button" class="setrow" data-sact="edit" data-id="${esc(item.entity_id)}"><span>${esc(formatScheduleTime(item.timeslots[0].start, this._c.time_format))}<small>${esc(item.repeat_type === 'single' ? 'Once · ' + (item.start_date || '') : daysText(scheduleDays(item)))}</small></span></button><button type="button" class="toggle" aria-label="Enable schedule" aria-pressed="${item.enabled !== false}" data-sact="toggle" data-id="${esc(item.entity_id)}"></button></div>`).join('');
       return sheet('Scheduled cleanup', 'data-close="1"', msg + (rows || '<p class="note">No schedules yet.</p>') + '<button type="button" class="save" data-sact="add">New schedule</button>');
     }
-    const overlay = d.wheel ? '<button class="wheel-screen" data-sact="wheel-done" aria-label="Close clock"></button>' + timeWheel('start', d.time, undefined, this._c.time_format) : '';
+    const clock = d.wheel ? timeWheel('start', d.time, undefined, this._c.time_format) : '';
     return sheet(d.item ? 'Edit schedule' : 'New schedule', 'data-sact="cancel"', msg +
       `<div class="setrow col"><span>Repeat<small>${d.days.length ? esc(daysText(d.days)) : 'Once at the next start time'}</small></span><div class="days">${DAYS.map(([v, short]) => `<button type="button" data-day="${v}" aria-pressed="${d.days.includes(v)}">${short}</button>`).join('')}</div></div>
       <div class="setrow"><span>Start time</span><button type="button" class="time-field" data-sact="clock" aria-expanded="${!!d.wheel}" dir="ltr"><span class="time-text">${esc(formatScheduleTime(d.time, this._c.time_format))}</span><ha-icon icon="mdi:clock-outline"></ha-icon></button></div>
+      ${clock}
       <button type="button" class="save" data-sact="save" ${this._saving ? 'disabled' : ''}>${this._saving ? 'Saving…' : 'Save'}</button>
-      ${d.item ? '<button type="button" class="fix" data-sact="remove">Delete schedule</button>' : ''}`, overlay);
+      ${d.item ? '<button type="button" class="fix" data-sact="remove">Delete schedule</button>' : ''}`);
   }
 
   _commitWheel() {
@@ -1236,6 +1249,7 @@ class RaspberryPiCard extends HTMLElement {
       if (fx) return this._fixTap(fx.dataset.fix, fx.dataset.arg ?? '');
       if (this._sheet === 'schedule' && !this._saving) {
         if (ev.target.closest('[data-wheel-done]')) return this._schedAction('wheel-done');
+        if (this._draft?.wheel && !ev.target.closest('.wheel-pop, [data-sact=clock]')) return this._schedAction('wheel-done');
         const sa = ev.target.closest('[data-sact]');
         if (sa && !sa.disabled) return this._schedAction(sa.dataset.sact, sa.dataset.id);
         const picked = ev.target.closest('[data-wheel-value]');

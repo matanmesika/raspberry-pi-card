@@ -34,7 +34,7 @@ Everything is found automatically. Add the card and it works.
 **Maintenance tab**
 - **Clean up system:** runs explicitly configured maintenance actions after a second confirmation tap.
 - **Free up RAM:** opens the RAM pop-up with every running app, sorted by memory, with a Stop button per app and one button that stops all the apps you chose in the editor. The row shows when it last ran.
-- **Scheduled cleanup:** pick any days and a time, like an alarm clock. Save closes the pop-up.
+- **Scheduled cleanup:** add real one-time or weekly jobs in the Scheduler integration. No weekdays are selected by default; select weekdays to repeat. Start time opens a centered wheel with the configured clock format.
 - **Health alerts:** shows Home Assistant repairs, apps in error, leftover entities, and the Pi health checks.
 
 **Software pop-up:** Check for updates, the system versions, and every waiting update (system, apps, integrations, devices) with an Install button. A backup is taken first where the update offers one.
@@ -57,7 +57,7 @@ Administrators can explicitly enable Maintenance in the card editor. The card cr
 | System log | Clears the system log using its native service. |
 | Additional scripts | Runs only scripts explicitly chosen by the administrator. |
 
-Free up RAM lists the running apps. Bulk stop is limited to explicitly selected app slugs (`ram_apps`) that also pass the card's conservative eligibility check. With no selection bulk stop does nothing. Schedule changes are stored only in the card-owned automation.
+Free up RAM lists the running apps. Bulk stop is limited to explicitly selected app slugs (`ram_apps`) that also pass the card's conservative eligibility check. With no selection bulk stop does nothing. New cleanup schedules are stored in the Scheduler integration and call the card-owned cleanup script. Health alerts remain in the card-owned automation. Existing native cleanup triggers are not changed automatically. Use **Move to Scheduler** in Scheduled cleanup to explicitly migrate them; the card removes only its legacy cleanup branch before creating jobs. If a migration is interrupted, review the Scheduler list before recreating missing jobs to avoid duplicate cleanup.
 
 ### Upgrading from v1.26.4 and earlier
 
@@ -85,7 +85,7 @@ Limits are set in the editor (defaults: CPU 75 °C, disk 85 %, RAM 90 %).
 - Home Assistant on a Raspberry Pi 4 or 5. Home Assistant OS (or Supervised) gives everything; on other installs the parts that need the Supervisor (apps, updates, board info) are hidden.
 - The **[System Monitor](https://www.home-assistant.io/integrations/systemmonitor/)** integration for the gauges and tabs. For the uptime tile, enable its **Last boot** sensor (it is off by default); without it the card uses the Supervisor's boot time.
 - Optional: **[Raspberry Pi Power Supply Checker](https://www.home-assistant.io/integrations/rpi_power/)** for the power pill and the under-voltage alerts.
-- Maintenance setup needs an admin user.
+- Maintenance setup needs an admin user. Scheduled cleanup also requires the [Scheduler integration](https://github.com/nielsfaber/scheduler-component).
 
 ## Installation
 
@@ -132,8 +132,8 @@ The sensors are found automatically from System Monitor and the Power Supply Che
 | `ram_apps` | `[]` | Explicit list of app slugs eligible for bulk Free up RAM. |
 | `cleanup_extra` | — | Your own scripts to run at the end of the cleanup. |
 | `alerts` | `true` | The Pi health alerts. |
-| `weekly_cleanup` | `true` | The scheduled cleanup. |
-| `cleanup_schedules` | Sunday 03:30 | Initial schedule; later edits are stored in the card-owned automation. |
+| `time_format` | `24h` | Clock display: `24h` or `12h` (AM/PM). Scheduler always stores 24-hour values. |
+| `cleanup_schedules` / `weekly_cleanup` | — | Legacy configuration; existing native schedules are preserved until explicitly migrated. New schedules are created in Scheduler. |
 | `notify` | your phone | Who gets the alerts and cleanup messages: one or more `notify.*` targets, `all_phones` (every phone with the Home Assistant app) or `persistent_notification` (Home Assistant notifications). Empty: the phone of whoever sets up the card; when none is found, Home Assistant notifications. A target that was removed is skipped. |
 | `alert_temperature` / `alert_disk` / `alert_ram` | `75` / `85` / `90` | Alert limits (°C / % / %). |
 | `cpu`, `cpu_temperature`, `ram`, `load`, `fan`, `power`, `last_boot`, `memory_use`, `memory_free`, `swap`, `disk_usage`, `disk_use`, `disk_free`, `ip`, `throughput_in`, `throughput_out`, `network_in`, `network_out`, `packets_in`, `packets_out` | automatic | Override any sensor. |

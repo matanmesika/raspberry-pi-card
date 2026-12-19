@@ -185,3 +185,82 @@ test('RAM bulk stop only includes explicitly selected eligible apps', () => {
   card._c = {ram_apps:['b','c']};
   assert.deepEqual(card._spareApps().map(a=>a.slug),['b']);
 });
+
+
+test('cleanup schedules use Scheduler with no end time and no implicit weekdays', () => {
+  const p = get('schedulePayload'), script = 'script.raspberry_pi_cleanup';
+  const now = new Date('2026-12-19T21:10:00Z');
+  const once = p({ time: '23:00', days: [] }, script, now, 'Asia/Jerusalem');
+  assert.equal(once.repeat_type, 'single');
+  assert.equal(once.start_date, '2026-12-20');
+  assert.equal(once.timeslots[0].start, '23:00:00');
+  assert.equal(once.timeslots[0].stop, undefined);
+  assert.equal(once.timeslots[0].actions[0].service, script);
+  assert.equal(once.timeslots[0].actions[0].service_data.weekly, true);
+  assert.equal(once.tags[0], 'raspberry_pi_cleanup');
+  const recurring = p({ time:'03:30', days:['fri','mon'] }, script, now, 'Asia/Jerusalem');
+  assert.equal(recurring.repeat_type, 'repeat');
+  assert.equal(JSON.stringify(recurring.weekdays), '["mon","fri"]');
+  assert.equal(recurring.start_date, undefined);
+  assert.throws(() => p({time:'25:00',days:[]},script), /Invalid/);
+  const edited = p({time:'08:00',days:['fri'],item:{...once,entity_id:'switch.schedule_abc'}},script);
+  assert.equal(edited.start_date, null);
+  assert.equal(edited.entity_id, 'switch.schedule_abc');
+});
+
+test('clock is selectable, with AM/PM display only in 12h; no native input or implicit days', () => {
+  const card = new (elements.get('raspberry-pi-card'))();
+  card._hass = { user:{is_admin:true}, services:{scheduler:{add:{}}}, callWS(){} };
+  card._c = {maintenance:true,time_format:'12h'};
+  card._render = () => {};
+  card._schedAction('add');
+  assert.equal(card._draft.days.length, 0);
+  assert.match(card._scheduleHtml(), /03:30 AM/);
+  assert.equal((card._scheduleHtml().match(/data-day="[^"]+" aria-pressed="false"/g)||[]).length,7);
+  card._schedAction('clock');
+  assert.match(card._scheduleHtml(), /data-part="period"/);
+  assert.doesNotMatch(card._scheduleHtml(), /type="time"/);
+  assert.equal(get('setTimePart')('00:00','period','PM','12h'),'12:00');
+  assert.equal(get('setTimePart')('12:00','hour','06','12h'),'18:00');
+  assert.equal(get('formatScheduleTime')('18:05','12h'),'06:05 PM');
+  assert.equal(get('formatScheduleTime')('18:05','24h'),'18:05');
+  assert.match(JSON.stringify(get('RP_SCHEMA')), /time_format/);
+});
+
+test('Scheduler listing only edits card-owned, single-slot cleanup actions', () => {
+  const script = 'script.raspberry_pi_cleanup';
+  const item = get('schedulePayload')({time:'03:30',days:['sun']},script);
+  const valid = {...item,entity_id:'switch.schedule_1'};
+  const wrong = {...item,tags:['unrelated']};
+  const complex = {...item,timeslots:[...item.timeslots,...item.timeslots]};
+  const results = get('ownedSchedules')([valid,wrong,complex],script);
+  assert.equal(results.length,1);
+  assert.equal(results[0].entity_id,valid.entity_id);
+});
+
+test('explicit migration removes the legacy branch, preserves alerts, then adds real Scheduler jobs', async () => {
+  const script = 'script.raspberry_pi_cleanup';
+  const card = new (elements.get('raspberry-pi-card'))();
+  const hp = get('healthParts'), merge = get('mergeParts');
+  const c = {...get('detectSensors')(hass),cleanup_script:script,cleanup_schedules:[{days:['sun'],time:'03:30',enabled:true}]};
+  let auto = { description:'Made by the Raspberry Pi card: test', triggers:[{trigger:'state',entity_id:'switch.other',id:'other'}],actions:[] };
+  auto = merge(auto,hp(c,'alerts',hass),'alerts');
+  auto = merge(auto,hp(c,'cleanup',hass),'cleanup');
+  const calls = [], items = [];
+  card._config = {maintenance:true}; card._c = {maintenance:true,cleanup_script:script};
+  card._render = () => {};
+  card._hass = {user:{is_admin:true}, states:{[script]:{state:'off'},'automation.rpi':{state:'on',attributes:{id:'raspberry_pi_health'}}},services:{scheduler:{add:{}}},config:{time_zone:'Asia/Jerusalem'},
+    callApi:async (verb,url,body) => { if (url.includes('/script/')) return {description:'Made by the Raspberry Pi card'}; if(verb==='GET') return auto; calls.push(['auto',body]); auto=body; },
+    callWS:async () => items,
+    callService:async (domain,service,data) => { calls.push([domain,service,data]); items.push({...data,entity_id:'switch.schedule_1',enabled:true}); }
+  };
+  await card._migrateSchedules();
+  assert.equal(calls.length,2);
+  assert.equal(calls[0][0],'auto');
+  assert.ok(calls[0][1].triggers.some(t=>t.id==='other'));
+  assert.ok(calls[0][1].triggers.some(t=>t.id==='rpi_power_low'));
+  assert.ok(!calls[0][1].triggers.some(t=>t.id.endsWith('weekly_cleanup')));
+  assert.equal(calls[1][0],'scheduler'); assert.equal(calls[1][1],'add');
+  assert.equal(calls[1][2].timeslots[0].start,'03:30:00');
+  assert.equal(card._schedules.length,1);
+});

@@ -212,6 +212,65 @@ const cleanupSchedules = (c) => {
 };
 /** When the next scheduled cleanup runs (the browser's clock), or undefined. */
 const daysText = (days) => days.length === 7 ? 'Every day' : days.join() === 'sun,mon,tue,wed,thu' ? 'Sun–Thu' : days.join() === 'mon,tue,wed,thu,fri' ? 'Mon–Fri' : days.length === 1 ? DAYS.find(([v]) => v === days[0])[2] : days.map((x) => DAYS.find(([v]) => v === x)[1]).join(', ');
+const pad = (n) => String(n).padStart(2, '0');
+// Display format is independent of the canonical HH:mm schedule payload.
+const WHEEL_ITEM = 36;
+const hhmm = (value) => {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(value || ''));
+  return m ? [Math.min(23, Number(m[1])), Math.min(59, Number(m[2]))] : [0, 0];
+};
+const formatScheduleTime = (value, format) => {
+  if (format !== '12h' || !value) return String(value || '').slice(0, 5);
+  const [h, m] = hhmm(value);
+  return `${pad(h % 12 || 12)}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`;
+};
+const setTimePart = (current, part, value, format) => {
+  const [h, m] = hhmm(current);
+  if (part === 'period') return `${pad(h % 12 + (value === 'PM' ? 12 : 0))}:${pad(m)}`;
+  return part === 'hour' ? `${pad(format === '12h' ? Number(value) % 12 + (h >= 12 ? 12 : 0) : Number(value))}:${pad(m)}` : `${pad(h)}:${value}`;
+};
+const wheelColumn = (part, values, selected) => `<div class="wheel-col" data-part="${part}" role="listbox" aria-label="${part}" tabindex="0"><div class="wheel-pad"></div>${values.map((v, i) => `<div class="wheel-item${i === selected ? ' on' : ''}" role="option" aria-selected="${i === selected}" data-action="wheel-pick" data-wheel-value="${v}">${v}</div>`).join('')}<div class="wheel-pad"></div></div>`;
+const timeWheel = (field, value, units = ['hours', 'min'], format = '24h', done = 'Done') => {
+  const [h, m] = hhmm(value), twelve = format === '12h';
+  const hours = Array.from({ length: twelve ? 12 : 24 }, (_, i) => pad(i + (twelve ? 1 : 0)));
+  return `<div class="wheel-pop wheel-${field}${twelve ? ' twelve-hour' : ''}" role="dialog" aria-label="${field === 'start' ? 'Start' : 'End'}"><div class="time-wheel" dir="ltr" data-wheel="${field}"><div class="wheel-band"></div>${wheelColumn('hour', hours, twelve ? (h % 12 || 12) - 1 : h)}<span class="wheel-unit">${units[0]}</span>${wheelColumn('minute', Array.from({ length: 60 }, (_, i) => pad(i)), m)}<span class="wheel-unit">${units[1]}</span>${twelve ? wheelColumn('period', ['AM', 'PM'], h >= 12 ? 1 : 0) : ''}</div><div class="wheel-actions"><button type="button" class="wheel-done" data-wheel-done data-action="wheel-done">${done}</button></div></div>`;
+};
+// Puts each column on its selected value (after the form is drawn).
+const syncWheel = (root) => {
+  root?.querySelectorAll?.('.wheel-col').forEach((col) => {
+    const items = [...col.querySelectorAll('.wheel-item')];
+    const on = items.findIndex((el) => el.classList.contains('on'));
+    if (on >= 0) col.scrollTop = on * WHEEL_ITEM;
+  });
+};
+// The value under the band of a column; marks it as selected.
+const wheelValue = (col) => {
+  const items = [...col.querySelectorAll('.wheel-item')];
+  const i = Math.max(0, Math.min(items.length - 1, Math.round(col.scrollTop / WHEEL_ITEM)));
+  items.forEach((el, j) => { el.classList.toggle('on', j === i); el.setAttribute('aria-selected', String(j === i)); });
+  return items[i]?.dataset.wheelValue;
+};
+const RP_SCHEDULE_TAG = 'raspberry_pi_cleanup';
+const validScheduleTime = (time) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
+const nextScheduleDate = (time, now = new Date(), timeZone) => {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now).map(p => [p.type, p.value]));
+  const date = new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day)));
+  if (time <= `${parts.hour}:${parts.minute}`) date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+};
+const scheduleDays = (item) => item.repeat_type === 'single' ? [] : (item.weekdays?.includes('daily') ? DAYS.map(([v]) => v) : DAYS.map(([v]) => v).filter(v => item.weekdays?.includes(v)));
+const schedulePayload = (draft, script, now = new Date(), zone) => {
+  if (!validScheduleTime(draft.time) || !/^script\.[a-z0-9_]+$/.test(script || '')) throw new Error('Invalid cleanup schedule.');
+  const days = DAYS.map(([v]) => v).filter(v => draft.days.includes(v)), once = !days.length;
+  const payload = { name: draft.item?.name || 'Raspberry Pi cleanup', tags: [...new Set([...(draft.item?.tags || []), RP_SCHEDULE_TAG])], weekdays: once || days.length === 7 ? ['daily'] : days, timeslots: [{ start: draft.time + ':00', actions: [{ service: script, service_data: { weekly: true } }] }], repeat_type: once ? 'single' : 'repeat' };
+  if (once) { const date = nextScheduleDate(draft.time, now, zone); payload.start_date = draft.item?.repeat_type === 'single' && draft.item.start_date > date ? draft.item.start_date : date; payload.end_date = null; }
+  else if (draft.item?.repeat_type === 'single') { payload.start_date = null; payload.end_date = null; }
+  if (draft.item) payload.entity_id = draft.item.entity_id;
+  return payload;
+};
+const schedulerAvailable = (hass) => !!(hass?.services?.scheduler?.add && hass.callWS);
+const ownedSchedules = (list, script) => list.filter(item => item.tags?.includes(RP_SCHEDULE_TAG) && item.timeslots?.length === 1 && !item.timeslots[0].stop && item.timeslots[0].actions?.length === 1 && item.timeslots[0].actions[0].service === script && item.timeslots[0].actions[0].service_data?.weekly === true && (item.repeat_type === 'single' || item.weekdays?.every(d => d === 'daily' || DAYS.some(([v]) => v === d))));
+const legacySchedules = (auto) => (auto?.triggers ?? auto?.trigger ?? []).filter(t => /^rpi_(s\d+_)?weekly_cleanup$/.test(t.id || '') && t.trigger === 'time');
 const TAG = 'rpi_'; // trigger ids and branch aliases the card owns inside an automation
 const BRANCH = { alerts: 'Raspberry Pi - health alerts', cleanup: 'Raspberry Pi - weekly cleanup', events: 'Raspberry Pi - system events' };
 /** Which part of the card a trigger id belongs to. */
@@ -322,7 +381,7 @@ const setupMaintenance = async (hass, config) => {
   try { own = await hass.callApi('GET', `config/automation/config/${SETUP_IDS.automation}`); had = true; } catch (e) { own = { triggers: [], conditions: [], actions: [], mode: 'queued', max: 10 }; }
   own.description = 'Made by the Raspberry Pi card: the Raspberry Pi health alerts, the scheduled cleanup and what reacts to the system (Tuya Local configs after a start or an update, leftover files after something is removed). Change them in the card, not here.';
   own = mergeParts(own, c.alerts !== false ? healthParts(c, 'alerts', hass) : { triggers: [] }, 'alerts');
-  own = mergeParts(own, c.weekly_cleanup !== false ? healthParts(c, 'cleanup', hass) : { triggers: [] }, 'cleanup');
+  // Existing legacy triggers remain until the user explicitly migrates them from Scheduled cleanup. Never recreate them from stale YAML.
   const events = healthParts(c, 'events', hass);
   own = mergeParts(own, events, 'events');
   const has = (k) => own.triggers.some((x) => String(x.id ?? '').startsWith(TAG) && kindOf(String(x.id)) === k);
@@ -340,6 +399,12 @@ const setupMaintenance = async (hass, config) => {
 
 /** Takes the card's alerts and scheduled cleanup out again (the script stays). */
 const teardownMaintenance = async (hass, config) => {
+  if (schedulerAvailable(hass)) {
+    const list = await hass.callWS({ type: 'scheduler' });
+    for (const item of ownedSchedules(list, config.cleanup_script || `script.${SETUP_IDS.script}`)) {
+      if (item.enabled !== false) await hass.callService('switch', 'turn_off', { entity_id: item.entity_id });
+    }
+  }
   for (const id of [SETUP_IDS.automation]) {
     let current;
     try { current = await hass.callApi('GET', `config/automation/config/${id}`); } catch (e) { continue; }
@@ -501,6 +566,27 @@ const STYLE = `
   .setrow > span { flex: 1; min-width: 0; }
   .setrow small { display: block; font-size: 12px; color: var(--rp-muted); margin-top: 2px; }
   .setrow input[type=time] { min-width: 132px; min-height: 40px; padding: 6px 10px; border: var(--rp-bw) solid var(--rp-line); border-radius: max(4px, calc(var(--rp-r) - 4px)); background: var(--rp-fill); color: var(--rp-text); font: inherit; font-size: 15px; font-weight: 600; color-scheme: light dark; box-sizing: border-box; }
+  .wheel-pop { position: absolute; top:50%;left:50%;transform:translate(-50%,-50%);box-sizing:border-box; z-index: 30; width: 230px; max-width: calc(100% - 18px); padding: 6px; border: 1px solid var(--rp-line); border-radius: 18px; background: color-mix(in srgb, var(--primary-background-color, #111) 94%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: 0 14px 40px rgba(0, 0, 0, .45); animation: wheel-pop .14s ease-out; }
+  .wheel-pop.twelve-hour{width:290px}.wheel-pop .wheel-col[data-part="period"]{width:42px;font-size:16px}
+  @keyframes wheel-pop { from { opacity: 0; transform: translate(-50%,calc(-50% - 4px)); } }
+  .time-wheel { position: relative; display: flex; align-items: center; justify-content: center; gap: 2px; height: 180px; margin: 0; border-radius: 14px; overflow: hidden; }
+  .wheel-band { position: absolute; left: 4px; right: 4px; top: 72px; height: 36px; border-radius: 10px; background: color-mix(in srgb, var(--rp-text) 12%, transparent); pointer-events: none; }
+  .wheel-col { position: relative; height: 180px; width: 44px; overflow-y: scroll; scroll-snap-type: y mandatory; overscroll-behavior: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch; -webkit-mask-image: linear-gradient(transparent, #000 30%, #000 70%, transparent); mask-image: linear-gradient(transparent, #000 30%, #000 70%, transparent); }
+  .wheel-col::-webkit-scrollbar { display: none; }
+  .wheel-pad { height: 72px; }
+  .wheel-item { height: 36px; line-height: 36px; text-align: center; scroll-snap-align: center; color: var(--rp-text); font-size: 20px; font-variant-numeric: tabular-nums; opacity: .45; cursor: pointer; user-select: none; }
+  .wheel-item.on { opacity: 1; font-weight: 700; }
+  .wheel-unit { position: relative; z-index: 2; min-width: 34px; color: var(--rp-text); font-size: 14px; font-weight: 600; }
+  .wheel-actions { display: flex; justify-content: center; margin-top: 12px; }
+  .wheel-done { min-width: 120px; padding: 8px 22px; border: 1px solid var(--rp-line); border-radius: 12px; background: var(--rp-fill); color: var(--rp-text); font: inherit; font-weight: 600; cursor: pointer; }
+  .wheel-done:hover { box-shadow: var(--card-hover); }
+  .time-field { min-height: 42px; border: var(--rp-bw) solid var(--rp-line); border-radius: 14px; color: var(--rp-text); background: var(--rp-fill); padding: 6px 10px; font: inherit; font-size: 18px; font-weight: 700; display:flex; align-items:center; gap:8px; cursor:pointer; }
+  .time-field[aria-expanded=true] { border-color: var(--rp-accent); }
+  .wheel-screen { position:absolute; inset:0; z-index:29; background:transparent; border:0; cursor:default; }
+  .sheet:has(.wheel-pop) { min-height: min(265px, 100%); }
+  .wheel-pop { max-height:100%; overflow:auto; }
+  .rp-schedule-row { display:flex; align-items:center; gap:8px; }
+  .rp-schedule-row .setrow { flex:1; text-align:left; border:0; background:transparent; color:var(--rp-text); cursor:pointer; }
   .setrow.off { opacity: .45; pointer-events: none; }
   .setrow.col { flex-direction: column; align-items: stretch; gap: 10px; }
   .setrow .days { width: 100%; }
@@ -614,9 +700,9 @@ const R = 40, CIRC = 2 * Math.PI * R, ARC = CIRC * 0.75;
 const gaugeSvg = () => `<svg viewBox="0 0 100 92"><circle class="track" cx="50" cy="50" r="${R}" stroke-dasharray="${ARC} ${CIRC}" transform="rotate(135 50 50)"/><circle class="arc" cx="50" cy="50" r="${R}" stroke-dasharray="${ARC} ${CIRC}" stroke-dashoffset="${ARC}" transform="rotate(135 50 50)"/><text class="val" x="50" y="48">—</text><text class="unit" x="50" y="66">%</text></svg>`;
 
 // A pop-up: sits on the card, a Back button (data-close, or the given attribute to go one step back), title and body.
-const sheet = (title, back, body) => `<div class="sheet-layer" role="presentation"><button type="button" class="sheet-backdrop" data-close="1" aria-label="Close"></button>
+const sheet = (title, back, body, overlay = "") => `<div class="sheet-layer" role="presentation"><button type="button" class="sheet-backdrop" data-close="1" aria-label="Close"></button>
       <section class="sheet" role="dialog" aria-label="${esc(title)}"><header><button type="button" class="back" ${back}><ha-icon icon="mdi:chevron-left"></ha-icon><span>Back</span></button><h2>${esc(title)}</h2></header>
-      <div class="sheet-body">${body}</div></section></div>`;
+      <div class="sheet-body">${body}</div>${overlay}</section></div>`;
 
 class RaspberryPiCard extends HTMLElement {
   static getConfigElement() { return document.createElement('raspberry-pi-card-editor'); }
@@ -642,7 +728,9 @@ class RaspberryPiCard extends HTMLElement {
     this._c = this._c ?? { ...this._config };
     if (!this._built) this._build();
     this._loadInfo();
-    this._readOwnSchedule();
+    const scheduleSig = Object.entries(hass.states || {}).filter(([id]) => id.startsWith('switch.schedule_') || hass.entities?.[id]?.platform === 'scheduler').map(([id, st]) => id + st.state + st.last_updated).join('|');
+    if (scheduleSig !== this._scheduleSig) { this._scheduleSig = scheduleSig; this._scheduleRead = false; }
+    if (!this._saving && !this._scheduleLoading) this._readOwnSchedule();
     // Home Assistant hands every card a new hass on each state change in the house (several times a second);
     // redraw only when something this card shows changed (pop-ups too). The 30-second tick keeps the uptime moving.
     if (this._root && !this._changed(hass)) return;
@@ -673,7 +761,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   disconnectedCallback() { clearInterval(this._tick); window.removeEventListener('keydown', this._keys); this._sheet = undefined; }
-  _keys = (ev) => { if (ev.key === 'Escape' && this._sheet) { this._sheet = undefined; this._render(); } };
+  _keys = (ev) => { if (ev.key === 'Escape' && this._draft?.wheel) { this._commitWheel(); this._draft.wheel = false; this._render(); return; } if (ev.key === 'Escape' && this._sheet) { this._sheet = undefined; this._render(); } };
 
   /** Everything that needs a look: the Pi's own checks, leftovers, Repairs and apps in error. Refreshed at most once a minute. */
   async _findProblems(force) {
@@ -779,53 +867,112 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   _scheduleHtml() {
-    if (!this._draft) { const x = cleanupSchedules(this._c)[0] ?? { days: ['sun'], time: '03:30', enabled: false }; this._draft = { on: this._c.weekly_cleanup !== false && x.enabled, days: [...x.days], time: x.time }; }
-    const d = this._draft, msg = this._fixMsg ? `<p class="msg">${esc(this._fixMsg)}</p>` : '';
-    if (d.view === 'repeat') {
-      // Pick the days: ready-made choices first, then single days (as many as you like).
-      const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
-      const presets = [['Every day', ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']], ['Sun–Thu', ['sun', 'mon', 'tue', 'wed', 'thu']], ['Weekend (Fri–Sat)', ['fri', 'sat']]];
-      const opt = (attr, label, on) => `<button type="button" ${attr} aria-pressed="${on}"><span>${esc(label)}</span><ha-icon icon="${on ? 'mdi:check-circle' : 'mdi:circle-outline'}"></ha-icon></button>`;
-      return sheet('Repeat', 'data-sact="main"', `<div class="choice">${presets.map(([l, days]) => opt(`data-preset="${days.join(',')}"`, l, same(d.days, days))).join('')}
-        <h3>Days</h3>${DAYS.map(([v, , long]) => opt(`data-day="${v}"`, long, d.days.includes(v))).join('')}</div>
-        <button type="button" class="save" data-sact="main" ${d.days.length ? '' : 'disabled'}>${d.days.length ? 'Done' : 'Pick at least one day'}</button>`);
+    const msg = this._fixMsg ? `<p class="msg">${esc(this._fixMsg)}</p>` : '';
+    if (!this._hass?.user?.is_admin || !this._c.maintenance) return sheet('Scheduled cleanup', 'data-close="1"', '<p class="note">Enable Maintenance and use an administrator account to manage cleanup schedules.</p>');
+    if (!schedulerAvailable(this._hass)) return sheet('Scheduled cleanup', 'data-close="1"', msg + '<p class="note">Install the Scheduler integration to create cleanup schedules. Existing legacy schedules are unchanged.</p>');
+    if (this._scheduleLoading) return sheet('Scheduled cleanup', 'data-close="1"', '<p class="note">Loading schedules…</p>');
+    if (this._scheduleError) return sheet('Scheduled cleanup', 'data-close="1"', msg + '<p class="note">Could not read schedules. No changes were made.</p><button class="save" data-sact="reload">Retry</button>');
+    if (this._legacy?.length) return sheet('Scheduled cleanup', 'data-close="1"', msg + `<p class="note">Existing cleanup schedules are stored in the maintenance automation. Move them to Scheduler to avoid duplicate cleanups.</p>${this._legacy.map(t => `<div class="setrow">${esc(daysText(cleanupDays(t.weekday)))} · ${esc(formatScheduleTime(t.at, this._c.time_format))}</div>`).join('')}<button class="save" data-sact="migrate" ${this._saving ? 'disabled' : ''}>${this._saving ? 'Moving…' : 'Move to Scheduler'}</button>`);
+    const d = this._draft;
+    if (!d) {
+      const rows = (this._schedules || []).map(item => `<div class="rp-schedule-row"><button type="button" class="setrow" data-sact="edit" data-id="${esc(item.entity_id)}"><span>${esc(formatScheduleTime(item.timeslots[0].start, this._c.time_format))}<small>${esc(item.repeat_type === 'single' ? 'Once · ' + (item.start_date || '') : daysText(scheduleDays(item)))}</small></span></button><button type="button" class="toggle" aria-label="Enable schedule" aria-pressed="${item.enabled !== false}" data-sact="toggle" data-id="${esc(item.entity_id)}"></button></div>`).join('');
+      return sheet('Scheduled cleanup', 'data-close="1"', msg + (rows || '<p class="note">No schedules yet.</p>') + '<button type="button" class="save" data-sact="add">New schedule</button>');
     }
-    return sheet('Scheduled cleanup', 'data-close="1"', msg +
-      `<div class="setrow"><span>Scheduled cleanup<small>${d.on && d.days.length ? `${esc(daysText(d.days))} · ${esc(d.time)}` : 'Off: only when you tap Clean up system'}</small></span><button type="button" class="toggle" data-sact="on" aria-pressed="${d.on}" aria-label="Scheduled cleanup"></button></div>
-      <div class="setrow col ${d.on ? '' : 'off'}"><span>Repeat<small>${d.days.length ? esc(daysText(d.days)) : 'Pick at least one day'}</small></span><div class="days">${DAYS.map(([v, short]) => `<button type="button" data-day="${v}" aria-pressed="${d.days.includes(v)}">${short}</button>`).join('')}</div></div>
-      <div class="setrow ${d.on ? '' : 'off'}"><span>Start time</span><input type="time" step="60" data-time="1" value="${esc(d.time)}"></div>
-      <button type="button" class="save" data-sact="save" ${this._saving || (d.on && !d.days.length) ? 'disabled' : ''}>${this._saving ? 'Saving…' : 'Save'}</button>`);
+    const overlay = d.wheel ? '<button class="wheel-screen" data-sact="wheel-done" aria-label="Close clock"></button>' + timeWheel('start', d.time, undefined, this._c.time_format) : '';
+    return sheet(d.item ? 'Edit schedule' : 'New schedule', 'data-sact="cancel"', msg +
+      `<div class="setrow col"><span>Repeat<small>${d.days.length ? esc(daysText(d.days)) : 'Once at the next start time'}</small></span><div class="days">${DAYS.map(([v, short]) => `<button type="button" data-day="${v}" aria-pressed="${d.days.includes(v)}">${short}</button>`).join('')}</div></div>
+      <div class="setrow"><span>Start time</span><button type="button" class="time-field" data-sact="clock" aria-expanded="${!!d.wheel}" dir="ltr"><span class="time-text">${esc(formatScheduleTime(d.time, this._c.time_format))}</span><ha-icon icon="mdi:clock-outline"></ha-icon></button></div>
+      <button type="button" class="save" data-sact="save" ${this._saving ? 'disabled' : ''}>${this._saving ? 'Saving…' : 'Save'}</button>
+      ${d.item ? '<button type="button" class="fix" data-sact="remove">Delete schedule</button>' : ''}`, overlay);
   }
 
-  /** Schedule pop-up buttons. */
-  _schedAction(act) {
-    const d = this._draft;
+  _commitWheel() {
+    if (!this._draft?.wheel) return;
+    this._root?.querySelectorAll('.wheel-col').forEach(col => {
+      const value = wheelValue(col);
+      if (value != null) this._draft.time = setTimePart(this._draft.time, col.dataset.part, value, this._c.time_format);
+    });
+  }
+
+  _schedAction(act, id) {
     this._fixMsg = undefined;
-    if (act === 'on') d.on = !d.on;
-    else if (act === 'repeat') d.view = 'repeat';
-    else if (act === 'main') { if (!d.days.length) return; d.view = undefined; }
-    else if (act === 'save') return this._saveSchedules([{ days: d.days, time: d.time, enabled: d.on }]);
+    const d = this._draft, item = (this._schedules || []).find(s => s.entity_id === id);
+    if (act === 'reload') return this._readOwnSchedule(true);
+    if (act === 'migrate') return this._migrateSchedules();
+    if (act === 'add') this._draft = { time: '03:30', days: [] };
+    else if (act === 'edit' && item) this._draft = { item, time: item.timeslots[0].start.slice(0, 5), days: scheduleDays(item) };
+    else if (act === 'toggle' && item) return this._scheduleChange(async () => this._hass.callService('switch', item.enabled === false ? 'turn_on' : 'turn_off', { entity_id: item.entity_id }));
+    else if (act === 'clock' || act === 'wheel-done') { this._commitWheel(); d.wheel = act === 'clock' && !d.wheel; }
+    else if (act === 'cancel') this._draft = undefined;
+    else if (act === 'save' && d) return this._saveSchedule(d);
+    else if (act === 'remove' && d?.item && window.confirm('Delete this schedule?')) return this._scheduleChange(() => this._hass.callService('scheduler', 'remove', { entity_id: d.item.entity_id }));
     this._render();
   }
 
-  /** Saves the schedule (automation and the card's settings on the dashboard), then closes the pop-up. */
-  async _saveSchedules(list) {
-    if (!this._hass?.user?.is_admin) return;
-    const h = this._hass;
+  async _scheduleChange(change) {
+    if (this._saving || !this._hass?.user?.is_admin) return;
     this._saving = true; this._render();
-    try {
-      const next = { ...(this._raw ?? this._config), weekly_cleanup: list.some((x) => x.enabled), cleanup_schedules: list.map((x) => ({ days: x.days, time: x.time, enabled: x.enabled })) };
-      const url = `config/automation/config/${SETUP_IDS.automation}`;
-      const current = await h.callApi('GET', url);
-      if (!String(current.description ?? '').startsWith('Made by the Raspberry Pi card:')) throw new Error('Set up Maintenance in the card editor first.');
-      const c = { ...this._c, ...next, cleanup_script: this._c.cleanup_script };
-      const parts = next.weekly_cleanup ? healthParts(c, 'cleanup', h) : { triggers: [] };
-      const updated = mergeParts(current, parts, 'cleanup');
+    try { await change(); this._draft = undefined; await this._readOwnSchedule(true); }
+    catch (e) { this._fixMsg = `Saving failed: ${e?.message ?? e}`; await this._readOwnSchedule(true); }
+    finally { this._saving = false; this._render(); }
+  }
+
+  async _validateScheduleScript() {
+    const h = this._hass, script = this._c.cleanup_script;
+    if (!this._c.maintenance || script !== `script.${SETUP_IDS.script}` || !h.states[script]) throw new Error('Set up Maintenance in the card editor first.');
+    const current = await h.callApi('GET', `config/script/config/${SETUP_IDS.script}`);
+    if (!String(current?.description || '').startsWith('Made by the Raspberry Pi card') || /shell_command\.(camera_clips_cleanup|leftover_clean|tuya_local_custom_sync)/.test(JSON.stringify(current))) throw new Error('Reapply Maintenance in the card editor before scheduling cleanup.');
+    return script;
+  }
+
+  async _saveSchedule(draft) {
+    return this._scheduleChange(async () => {
+      const h = this._hass, script = await this._validateScheduleScript();
+      // Recheck legacy schedules immediately before creating an entry.
+      if ((await this._legacyScheduleConfig()).legacy.length) throw new Error('Move the legacy schedules first.');
+      await h.callService('scheduler', draft.item ? 'edit' : 'add', schedulePayload(draft, script, new Date(), h.config?.time_zone));
+    });
+  }
+
+  async _legacyScheduleConfig() {
+    const h = this._hass, url = `config/automation/config/${SETUP_IDS.automation}`;
+    let auto;
+    try { auto = await h.callApi('GET', url); }
+    catch (e) {
+      if (e?.status === 404 || e?.status_code === 404 || e?.body?.status === 404) return { url, legacy: [] };
+      // A missing owned automation is normal without alerts; other errors must not risk duplicate cleanup.
+      if (!Object.values(h.states || {}).some(st => st.attributes?.id === SETUP_IDS.automation) && /not found|404/i.test(String(e?.message ?? e))) return { url, legacy: [] };
+      throw e;
+    }
+    if (!String(auto.description ?? '').startsWith('Made by the Raspberry Pi card:')) throw new Error('Maintenance automation belongs to another configuration.');
+    return { url, auto, legacy: legacySchedules(auto) };
+  }
+
+  async _migrateSchedules() {
+    return this._scheduleChange(async () => {
+      const h = this._hass, script = await this._validateScheduleScript();
+      const { url, auto, legacy } = await this._legacyScheduleConfig();
+      if (!legacy.length) return;
+      const state = Object.values(h.states || {}).find(st => st.attributes?.id === SETUP_IDS.automation);
+      if (!state || state.state !== 'on') throw new Error('Legacy automation is disabled or unavailable. Review it before moving schedules.');
+      if (legacy.some(t => !validScheduleTime(String(t.at).slice(0, 5)) || !Array.isArray(t.weekday) || !t.weekday.length || t.weekday.some(d => !DAYS.some(([v]) => v === d)))) throw new Error('Review custom legacy triggers manually.');
+      const existing = await h.callWS({ type: 'scheduler' });
+      if (existing.some(item => item.timeslots?.some(slot => slot.actions?.some(a => a.service === script || a.entity_id === script)))) throw new Error('Existing Scheduler cleanup entry found; review it before migrating to avoid duplication.');
+      // Remove only the legacy cleanup branch, before creating entries; alerts and unrelated triggers stay.
+      const updated = mergeParts(auto, { triggers: [] }, 'cleanup');
       await h.callApi('POST', url, updated);
-      this._c = { ...this._c, cleanup_schedules: next.cleanup_schedules, weekly_cleanup: next.weekly_cleanup };
-      this._saving = false; this._draft = undefined; this._sheet = undefined; this._fixMsg = undefined;
-      this._render();
-    } catch (e) { this._saving = false; this._fixMsg = `Saving failed: ${e?.message ?? e?.body?.message ?? e}`; this._render(); }
+      const added = [];
+      try {
+        for (const t of legacy) {
+          const draft = { days: cleanupDays(t.weekday), time: String(t.at).slice(0, 5) };
+          await h.callService('scheduler', 'add', schedulePayload(draft, script, new Date(), h.config?.time_zone));
+          added.push(draft.time);
+        }
+      } catch (e) {
+        // Never silently reactivate native schedules when a network error might have created a Scheduler entry.
+        throw new Error(`Migration paused after ${added.length} confirmed additions. Review Scheduler and recreate missing legacy times (${legacy.map(t => t.at).join(', ')}). The legacy branch is disabled to prevent duplicate runs. ${e?.message ?? e}`);
+      }
+    });
   }
 
   /** Running apps and how much memory each one uses (Supervisor). Refreshed every 15 s while the RAM pop-up is open. */
@@ -998,12 +1145,15 @@ class RaspberryPiCard extends HTMLElement {
   async _readOwnSchedule(force = false) {
     if (!this._hass?.user?.is_admin || !this._config?.maintenance || (!force && this._scheduleRead)) return;
     this._scheduleRead = true;
+    if (!schedulerAvailable(this._hass)) return;
+    if (this._scheduleLoading) return;
+    this._scheduleLoading = true; this._scheduleError = false;
     try {
-      const auto = await this._hass.callApi('GET', `config/automation/config/${SETUP_IDS.automation}`);
-      const list = (auto.triggers ?? auto.trigger ?? []).filter(t => /^rpi_(s\d+_)?weekly_cleanup$/.test(t.id ?? '') && t.trigger === 'time').map(t => ({ days: cleanupDays(t.weekday), time: String(t.at).slice(0, 5), enabled: true }));
-      this._c = { ...this._c, cleanup_schedules: list, weekly_cleanup: list.length > 0 };
-      this._render();
-    } catch (e) { /* no own automation yet */ }
+      const [list, legacy] = await Promise.all([this._hass.callWS({ type: 'scheduler' }), this._legacyScheduleConfig()]);
+      this._schedules = ownedSchedules(list, this._c.cleanup_script);
+      this._legacy = legacy.legacy;
+    } catch (e) { this._scheduleError = true; }
+    finally { this._scheduleLoading = false; this._render(); }
   }
 
   /** Board, OS and disk info. Hardware info works for everyone; the Supervisor part needs an admin. */
@@ -1085,8 +1235,14 @@ class RaspberryPiCard extends HTMLElement {
       const fx = ev.target.closest('[data-fix]');
       if (fx) return this._fixTap(fx.dataset.fix, fx.dataset.arg ?? '');
       if (this._sheet === 'schedule' && !this._saving) {
+        if (ev.target.closest('[data-wheel-done]')) return this._schedAction('wheel-done');
         const sa = ev.target.closest('[data-sact]');
-        if (sa && !sa.disabled) return this._schedAction(sa.dataset.sact);
+        if (sa && !sa.disabled) return this._schedAction(sa.dataset.sact, sa.dataset.id);
+        const picked = ev.target.closest('[data-wheel-value]');
+        if (picked && this._draft?.wheel) {
+          const col = picked.closest('.wheel-col'); col.scrollTop = [...col.querySelectorAll('.wheel-item')].indexOf(picked) * WHEEL_ITEM;
+          this._commitWheel(); const field = this._root.querySelector('.time-text'); if (field) field.textContent = formatScheduleTime(this._draft.time, this._c.time_format); return;
+        }
         const d = this._draft, day = ev.target.closest('[data-day]')?.dataset.day, preset = ev.target.closest('[data-preset]')?.dataset.preset;
         if (d && day) { d.days = d.days.includes(day) ? d.days.filter((x) => x !== day) : DAYS.map(([v]) => v).filter((v) => v === day || d.days.includes(v)); this._fixMsg = undefined; return this._render(); }
         if (d && preset) { d.days = preset.split(','); this._fixMsg = undefined; return this._render(); }
@@ -1095,9 +1251,12 @@ class RaspberryPiCard extends HTMLElement {
       if (t?.dataset.entity) return this._more(t.dataset.entity);
       if (t?.dataset.path) { history.pushState(null, '', t.dataset.path); window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } })); }
     });
-    root.querySelector('.sheet-host').addEventListener('change', (ev) => {
-      if (ev.target.matches?.('[data-time]') && this._draft && /^\d{2}:\d{2}$/.test(ev.target.value)) { this._draft.time = ev.target.value; this._fixMsg = undefined; this._render(); }
-    });
+    root.querySelector('.sheet-host').addEventListener('scroll', (ev) => {
+      if (!this._draft?.wheel || !ev.target.matches?.('.wheel-col')) return;
+      const value = wheelValue(ev.target);
+      if (value != null) this._draft.time = setTimePart(this._draft.time, ev.target.dataset.part, value, this._c.time_format);
+      const field = this._root.querySelector('.time-text'); if (field) field.textContent = formatScheduleTime(this._draft.time, this._c.time_format);
+    }, true);
     root.querySelector('[data-g="cpu"]').addEventListener('click', () => this._more(this._c.cpu));
     root.querySelector('[data-g="ram"]').addEventListener('click', () => this._more(this._c.ram));
     root.querySelector('.pill').addEventListener('click', () => this._more(this._c.power));
@@ -1149,8 +1308,9 @@ class RaspberryPiCard extends HTMLElement {
     const found = [...this._checks().filter((x) => x.level !== 'ok'), ...(this._problems ?? [])];
     const worst = found.some((x) => x.level === 'danger') ? 'danger' : found.length ? 'warn' : '';
     const health = this._problems === undefined && !found.length ? 'Checking…' : found.length ? `${found.length} to check · ${found[0].title}` : 'All good';
-    const on = this._c.weekly_cleanup === false ? undefined : cleanupSchedules(this._c).find((x) => x.enabled && x.days.length);
-    const when = on ? `${daysText(on.days)} · ${on.time}` : 'Off';
+    const on = (this._schedules || []).find(x => x.enabled !== false);
+    const legacy = this._legacy?.[0];
+    const when = on ? `${on.repeat_type === 'single' ? 'Once' : daysText(scheduleDays(on))} · ${formatScheduleTime(on.timeslots[0].start, this._c.time_format)}` : legacy ? `Legacy · ${daysText(cleanupDays(legacy.weekday))} · ${formatScheduleTime(legacy.at, this._c.time_format)}` : 'Off';
     // When a cleanup has finished, its answer is read at once (files found, or what was deleted).
     if (this._wasRunning && !running) this._findProblems(true);
     this._wasRunning = running;
@@ -1309,7 +1469,10 @@ class RaspberryPiCard extends HTMLElement {
     // Pop-up: rebuilt only when its content changes, keeping where it was scrolled.
     if (this._sheet === 'health') this._findProblems();
     if (this._sheet === 'ram') this._loadApps();
-    const host = root.querySelector('.sheet-host'), sheet = this._sheetHtml();
+    const host = root.querySelector('.sheet-host');
+    // Keep the wheel DOM intact while scrolling; updating its draft must not reset its scroll.
+    if (this._sheet === 'schedule' && this._draft?.wheel && host.querySelector('.wheel-pop')) return;
+    const sheet = this._sheetHtml();
     if (host.dataset.html !== sheet) {
       const wasOpen = !!host.dataset.html;
       const same = wasOpen && host.dataset.sheet === this._sheet;
@@ -1323,12 +1486,14 @@ class RaspberryPiCard extends HTMLElement {
         if (top && wasOpen && host.dataset.sheet) { const b = host.querySelector('.sheet-body'); if (b) b.scrollTop = top; }
       }
     }
+    if (this._draft?.wheel) syncWheel(host);
   }
 }
 
 const RP_ENT = (domain) => ({ entity: { domain } });
 const RP_SCHEMA = [
   { name: 'name', selector: { text: {} } },
+  { name: 'time_format', selector: { select: { mode: 'dropdown', options: [{ value: '24h', label: '24h' }, { value: '12h', label: '12h (AM/PM)' }] } } },
   { name: 'maintenance', selector: { boolean: {} } },
   { type: 'expandable', name: '', title: 'Maintenance: buttons, alerts and weekly cleanup', maintenance: true, schema: [
     { name: 'cleanup', selector: { select: { multiple: true, mode: 'list', options: 'CLEANUP_OPTIONS' } } },
@@ -1339,7 +1504,6 @@ const RP_SCHEMA = [
     { name: 'cleanup_extra', selector: { entity: { multiple: true, domain: 'script' } } },
     { type: 'grid', name: '', schema: [
       { name: 'alerts', selector: { boolean: {} } },
-      { name: 'weekly_cleanup', selector: { boolean: {} } },
     ] },
     { name: 'notify', selector: { select: { multiple: true, mode: 'dropdown', custom_value: true, options: 'NOTIFY_OPTIONS' } } },
     { type: 'grid', name: '', schema: [
@@ -1374,7 +1538,7 @@ const RP_SCHEMA = [
     ] },
   ] },
 ];
-const MAINT_KEYS = ['maintenance', 'alerts', 'weekly_cleanup', 'cleanup', 'tuya_restore_scope', 'leftover_files', 'keep_backups', 'camera_clip_hours', 'cleanup_extra', 'ram_apps', 'notify', 'alert_temperature', 'alert_disk', 'alert_ram'];
+const MAINT_KEYS = ['maintenance', 'alerts', 'cleanup', 'tuya_restore_scope', 'leftover_files', 'keep_backups', 'camera_clip_hours', 'cleanup_extra', 'ram_apps', 'notify', 'alert_temperature', 'alert_disk', 'alert_ram'];
 /** The choices for who gets the messages: all phones, Home Assistant notifications, then every notify entity and service. */
 const notifyOptions = (hass) => [
   { value: ALL_PHONES, label: 'All phones (Home Assistant app)' },
@@ -1382,7 +1546,7 @@ const notifyOptions = (hass) => [
   ...Object.keys(hass?.states ?? {}).filter((id) => id.startsWith('notify.')).map((id) => ({ value: id, label: hass.states[id].attributes?.friendly_name || id })),
   ...Object.keys(hass?.services?.notify ?? {}).filter((x) => !['send_message', 'persistent_notification', 'notify'].includes(x)).map((x) => ({ value: `notify.${x}`, label: `notify.${x}` })),
 ];
-const RP_LABELS = { cleanup: 'The Clean up button does (pick what you want; options for things this system has show up by themselves)', leftover_files: 'Leftover files of removed apps & integrations: when found', tuya_restore_scope: 'Tuya Local: which configs to put back after an update', keep_backups: 'Old backups: how many to keep', camera_clip_hours: 'Camera videos: delete after (hours)', cleanup_extra: 'Also run these scripts in the cleanup (your own)', alerts: 'Health alerts (only for the Pi sensors this system has)', weekly_cleanup: 'Scheduled cleanup (the days and time are set in the card: Maintenance → Scheduled cleanup)', maintenance: 'Maintenance: turn on to create one cleanup script and one automation with the Pi alerts and the scheduled cleanup (turning it off takes the alerts and the schedule out again)', name: 'Name (default: board name)', notify: 'Send alerts and cleanup messages to (one or more; empty: your phone, else Home Assistant notifications)', alert_temperature: 'Alert above (CPU)', alert_disk: 'Alert above (disk)', alert_ram: 'Alert above (RAM)', cleanup_days: 'Cleanup days (any days)', cleanup_time: 'Cleanup time', cleanup_script: 'Clean up system: script', section: 'Section shown first', cpu: 'CPU usage (%)', cpu_temperature: 'CPU temperature', ram: 'RAM usage (%)', load: 'CPU load', fan: 'Fan speed (optional)', power: 'Power supply (Raspberry Pi Power Supply Checker)', last_boot: 'Last boot (System Monitor; uptime)', memory_use: 'RAM used', memory_free: 'RAM free', swap: 'Swap usage (%)', disk_usage: 'Disk usage (%)', disk_use: 'Disk used', disk_free: 'Disk free', ip: 'IP address', throughput_in: 'Download rate', throughput_out: 'Upload rate', network_in: 'Data received', network_out: 'Data sent', packets_in: 'Packets in', packets_out: 'Packets out' };
+const RP_LABELS = { time_format: 'Schedule clock format', cleanup: 'The Clean up button does (pick what you want; options for things this system has show up by themselves)', leftover_files: 'Leftover files of removed apps & integrations: when found', tuya_restore_scope: 'Tuya Local: which configs to put back after an update', keep_backups: 'Old backups: how many to keep', camera_clip_hours: 'Camera videos: delete after (hours)', cleanup_extra: 'Also run these scripts in the cleanup (your own)', alerts: 'Health alerts (only for the Pi sensors this system has)', weekly_cleanup: 'Scheduled cleanup (the days and time are set in the card: Maintenance → Scheduled cleanup)', maintenance: 'Maintenance: turn on to create one cleanup script and one automation with the Pi alerts and the scheduled cleanup (turning it off takes the alerts and the schedule out again)', name: 'Name (default: board name)', notify: 'Send alerts and cleanup messages to (one or more; empty: your phone, else Home Assistant notifications)', alert_temperature: 'Alert above (CPU)', alert_disk: 'Alert above (disk)', alert_ram: 'Alert above (RAM)', cleanup_days: 'Cleanup days (any days)', cleanup_time: 'Cleanup time', cleanup_script: 'Clean up system: script', section: 'Section shown first', cpu: 'CPU usage (%)', cpu_temperature: 'CPU temperature', ram: 'RAM usage (%)', load: 'CPU load', fan: 'Fan speed (optional)', power: 'Power supply (Raspberry Pi Power Supply Checker)', last_boot: 'Last boot (System Monitor; uptime)', memory_use: 'RAM used', memory_free: 'RAM free', swap: 'Swap usage (%)', disk_usage: 'Disk usage (%)', disk_use: 'Disk used', disk_free: 'Disk free', ip: 'IP address', throughput_in: 'Download rate', throughput_out: 'Upload rate', network_in: 'Data received', network_out: 'Data sent', packets_in: 'Packets in', packets_out: 'Packets out' };
 
 class RaspberryPiCardEditor extends HTMLElement {
   setConfig(config) { this._config = { ...config }; this._render(); }
@@ -1396,10 +1560,11 @@ class RaspberryPiCardEditor extends HTMLElement {
         const value = { ...ev.detail.value };
         Object.keys(value).forEach((k) => { if (value[k] === '' || value[k] === undefined || value[k] === null) delete value[k]; });
         const before = this._config;
+        const beforeForm = JSON.parse(this._form.__data || JSON.stringify(before));
         this._config = { type: this._config.type, ...value };
         this._changed();
         // Maintenance: turning it on creates everything, turning it off takes the alerts out, changing a setting updates them.
-        const changed = MAINT_KEYS.some((k) => JSON.stringify(before[k]) !== JSON.stringify(this._config[k]));
+        const changed = MAINT_KEYS.some((k) => JSON.stringify(beforeForm[k]) !== JSON.stringify(this._config[k]));
         if (changed && (this._config.maintenance || before.maintenance)) {
           clearTimeout(this._sync);
           this._sync = setTimeout(() => this._apply(!!this._config.maintenance), 1200);
@@ -1420,11 +1585,11 @@ class RaspberryPiCardEditor extends HTMLElement {
     // it really changed, so the form isn't rebuilt (and a field being typed in doesn't lose focus) several times a second.
     const setIf = (key, value) => { const json = JSON.stringify(value); if (this._form[`__${key}`] !== json) { this._form[`__${key}`] = json; this._form[key] = value; } };
     this._form.hass = this._hass;
-    setIf('data', this._config.maintenance ? { alerts: true, weekly_cleanup: true, cleanup: defaultCleanup(this._hass), leftover_files: 'ask', tuya_restore_scope: 'in_use', keep_backups: 3, camera_clip_hours: 24, ...this._config } : this._config); // both parts start on
+    setIf('data', this._config.maintenance ? { time_format: '24h', alerts: true, cleanup: defaultCleanup(this._hass), leftover_files: 'ask', tuya_restore_scope: 'in_use', keep_backups: 3, camera_clip_hours: 24, ...this._config } : { time_format: '24h', ...this._config });
     const opts = cleanupOptions(this._hass);
     setIf('schema', JSON.parse(JSON.stringify(RP_SCHEMA.filter((x) => !x.maintenance || this._config.maintenance)).replace('"CLEANUP_OPTIONS"', JSON.stringify(opts)).replace('"NOTIFY_OPTIONS"', JSON.stringify(notifyOptions(this._hass)))));
     this._renderExtras();
-    if (!this._busy) this._note.textContent = this._config.maintenance ? 'Maintenance is set up: one script (System - Clean Up, Free up RAM included) and one automation (System - Raspberry Pi, the alerts and the scheduled cleanup). Changes here update them by themselves.' : '';
+    if (!this._busy) this._note.textContent = this._config.maintenance ? 'Maintenance is set up: one script (System - Clean Up, Free up RAM included) and one automation (System - Raspberry Pi health alerts). Set cleanup times separately in Scheduled cleanup.' : '';
   }
 
   _changed() { this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: this._config }, bubbles: true, composed: true })); }
@@ -1435,19 +1600,12 @@ class RaspberryPiCardEditor extends HTMLElement {
     this._busy = true;
     this._note.textContent = on ? 'Setting up maintenance…' : 'Taking the maintenance alerts out…';
     try {
-      if (on) {
-        const current = await this._hass.callApi('GET', `config/automation/config/${SETUP_IDS.automation}`).catch(() => undefined);
-        if (current && String(current.description ?? '').startsWith('Made by the Raspberry Pi card:')) {
-          const triggers = (current.triggers ?? current.trigger ?? []).filter(t => /^rpi_(s\d+_)?weekly_cleanup$/.test(t.id ?? '') && t.trigger === 'time');
-          this._config = { ...this._config, cleanup_schedules: triggers.map(t => ({ days: cleanupDays(t.weekday), time: String(t.at).slice(0, 5), enabled: true })) };
-        }
-      }
       const next = on ? await setupMaintenance(this._hass, this._config) : await teardownMaintenance(this._hass, this._config);
       this._config = { ...this._config, ...next };
       this._changed();
       this._busy = false;
       this._render();
-      if (!on) this._note.textContent = 'Maintenance is off: the alerts and the weekly cleanup were taken out of the automations. The scripts were kept.';
+      if (!on) this._note.textContent = 'Maintenance is off: the alerts and card-owned cleanup schedules are disabled. The scripts were kept.';
     } catch (e) { this._busy = false; this._note.textContent = `Maintenance setup failed: ${e?.message ?? e?.body?.message ?? e}`; }
   }
 }

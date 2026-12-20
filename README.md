@@ -1,6 +1,6 @@
 # Raspberry Pi Card
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=matanmesika&repository=raspberry-pi-card&category=plugin)
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=matanmesika&repository=raspberry-pi-card&category=plugin)
 [![Release](https://img.shields.io/github/v/release/matanmesika/raspberry-pi-card)](https://github.com/matanmesika/raspberry-pi-card/releases/latest)
 [![Validate](https://github.com/matanmesika/raspberry-pi-card/actions/workflows/validate.yml/badge.svg)](https://github.com/matanmesika/raspberry-pi-card/actions/workflows/validate.yml)
 
@@ -45,7 +45,7 @@ Everything is found automatically. Add the card and it works.
 
 ## Maintenance
 
-Administrators can explicitly enable Maintenance in the card editor. The card creates only its own cleanup script (`script.raspberry_pi_cleanup`) and automation (ID `raspberry_pi_health`). It never edits unrelated automations, configuration YAML or the entire dashboard. Opening a dashboard does not install or rewrite scripts.
+Administrators can enable Maintenance in the card editor, select the wanted actions and click **Apply maintenance setup**, then save the card. Editing selections alone does not create or update backend configuration. The card creates only its own cleanup script (`script.raspberry_pi_cleanup`) and, when health alerts or legacy cleanup triggers are enabled, one automation (ID `raspberry_pi_health`). It never edits unrelated automations, configuration YAML or the entire dashboard. Opening a dashboard does not install or rewrite scripts.
 
 ### Cleanup options
 
@@ -93,8 +93,8 @@ Limits are set in the editor (defaults: CPU 75 °C, disk 85 %, RAM 90 %).
 
 [![Open your Home Assistant instance and open a repository inside HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=matanmesika&repository=raspberry-pi-card&category=plugin)
 
-1. Click the button above, or in **HACS → ⋮ → Custom repositories** add `https://github.com/matanmesika/raspberry-pi-card` with type **Dashboard**.
-2. Find **Raspberry Pi Card** and choose **Download**.
+1. In **HACS**, search for **Raspberry Pi Card** (or click the button above).
+2. Choose **Download**. If the repository is not listed, use **HACS → ⋮ → Custom repositories** and add `https://github.com/matanmesika/raspberry-pi-card` with type **Dashboard** as a fallback.
 3. Reload the browser (on the phone app: close and reopen it).
 
 ### Manual
@@ -114,7 +114,8 @@ The sensors are found automatically from System Monitor and the Power Supply Che
 1. Turn on **Maintenance**.
 2. Tick the cleanup options you want, choose who gets the alerts and set the limits.
 3. In Maintenance, list the allowed App slugs in **ram_apps** (only eligible running apps in this list are stopped).
-4. Set the days and time in the card: **Maintenance → Scheduled cleanup**.
+4. Click **Apply maintenance setup**, then save the card. To turn maintenance actions off, toggle Maintenance off, click **Disable maintenance actions**, and save.
+5. Set the days and time in the card: **Maintenance → Scheduled cleanup**.
 
 | Visual editor |
 | :---: |
@@ -161,6 +162,6 @@ This is an unofficial project, not affiliated with Raspberry Pi Ltd. Raspberry P
 
 כרטיס ל-Home Assistant ל-Raspberry Pi שמריץ את המערכת: תמונת הלוח, טבעות CPU ו-RAM, לשוניות מערכת, רשת וזיכרון, ותחזוקה במקום אחד: ניקוי בלחיצה, שחרור RAM, תזמון ניקוי, התראות בריאות עם כפתורי תיקון, ועדכוני תוכנה.
 
-**התקנה:** HACS → Custom repositories → `https://github.com/matanmesika/raspberry-pi-card` (סוג Dashboard) → Download, ואז רענון הדפדפן.
+**התקנה:** חפשו Raspberry Pi Card ב-HACS והורידו את הכרטיס. אם לא נמצא, הוסיפו את הריפוזיטורי כ-Custom repository מסוג Dashboard. לאחר ההתקנה רעננו את הדפדפן.
 
-**הגדרה:** `type: custom:raspberry-pi-card`. הכרטיס מוצא לבד את החיישנים. בעורך מפעילים Maintenance, מסמנים מה הניקוי עושה, בוחרים לאן נשלחות ההתראות ואילו אפליקציות Free up RAM עוצר. הכרטיס יוצר סקריפט אחד (Raspberry Pi 5 - Clean Up) ואוטומציה אחת (Raspberry Pi 5 - Maintenance & Monitor & Notifications), ומוסיף ל-configuration.yaml רק את מה שהאפשרויות המסומנות צריכות.
+**הגדרה:** `type: custom:raspberry-pi-card`. הכרטיס מוצא לבד את החיישנים. בעורך מפעילים Maintenance, מסמנים מה הניקוי עושה, בוחרים לאן נשלחות ההתראות ואילו אפליקציות Free up RAM עוצר. לוחצים Apply maintenance setup ושומרים את הכרטיס. נוצר סקריפט תחזוקה אחד, ואוטומציה אחת אם נבחרו התראות או קיימים טריגרים קודמים של הכרטיס. הכרטיס לא משנה את configuration.yaml ואינו מוחק קבצים או משחזר קונפיגים.

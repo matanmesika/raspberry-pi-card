@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '2.1.2';
+const CARD_VERSION = '2.1.3';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -370,6 +370,7 @@ const findOwn = async (hass) => (await hass.callWS({ type: 'get_states' })).find
 /** Creates the cleanup script if none is chosen, and adds the alerts and weekly cleanup to the chosen automations
  *  (or to one automation of its own). Returns the card config pointing to them. */
 const setupMaintenance = async (hass, config) => {
+  if (!hass?.user?.is_admin) throw new Error('Maintenance setup requires an administrator.');
   const c = { ...detectSensors(hass), ...config };
   // Who gets the messages: the ones chosen in the card (removed ones are skipped); none yet: the phone of whoever sets it up.
   if (![].concat(c.notify ?? []).filter(Boolean).length) { const p = myPhone(hass); if (p) c.notify = [p]; }
@@ -378,8 +379,9 @@ const setupMaintenance = async (hass, config) => {
   // Check the ownership marker before changing a pre-existing script or automation.
   const scriptUrl = `config/script/config/${SETUP_IDS.script}`;
   const autoUrl = `config/automation/config/${SETUP_IDS.automation}`;
-  const oldScript = await hass.callApi('GET', scriptUrl).catch(() => undefined);
-  const oldAuto = await hass.callApi('GET', autoUrl).catch(() => undefined);
+  const readOwned = async (url) => { try { return await hass.callApi('GET', url); } catch (e) { if (e?.status === 404 || /not found|404/i.test(String(e?.message ?? e?.body?.message ?? e))) return undefined; throw e; } };
+  const oldScript = await readOwned(scriptUrl);
+  const oldAuto = await readOwned(autoUrl);
   if (oldScript && !String(oldScript.description ?? '').startsWith('Made by the Raspberry Pi card')) throw new Error('Cleanup script ID is already used by another script.');
   if (oldAuto && !String(oldAuto.description ?? '').startsWith('Made by the Raspberry Pi card:')) throw new Error('Automation ID is already used by another automation.');
   const script = cleanupScript(c, hass);
@@ -391,9 +393,9 @@ const setupMaintenance = async (hass, config) => {
   }
   // Everything the card schedules lives in one automation of its own ("System - Raspberry Pi").
   // Never read or modify unrelated automations.
-  let own, had = false;
-  try { own = await hass.callApi('GET', `config/automation/config/${SETUP_IDS.automation}`); had = true; } catch (e) { own = { triggers: [], conditions: [], actions: [], mode: 'queued', max: 10 }; }
-  own.description = 'Made by the Raspberry Pi card: the Raspberry Pi health alerts, the scheduled cleanup and what reacts to the system (Tuya Local configs after a start or an update, leftover files after something is removed). Change them in the card, not here.';
+  let own = oldAuto || { triggers: [], conditions: [], actions: [], mode: 'queued', max: 10 };
+  const had = !!oldAuto;
+  own.description = 'Made by the Raspberry Pi card: Raspberry Pi health alerts and any legacy scheduled cleanup. Change its settings in the card editor.';
   own = mergeParts(own, c.alerts !== false ? healthParts(c, 'alerts', hass) : { triggers: [] }, 'alerts');
   // Existing legacy triggers remain until the user explicitly migrates them from Scheduled cleanup. Never recreate them from stale YAML.
   const events = healthParts(c, 'events', hass);
@@ -403,8 +405,6 @@ const setupMaintenance = async (hass, config) => {
   own.actions = own.actions.filter((x) => !Array.isArray(x.choose) || x.choose.length);
   // A burst of removals fires many triggers at once; every run only starts a script, so extra ones are dropped quietly.
   own.max_exceeded = 'silent';
-  // The wait script exists only while a removal trigger uses it.
-  const waitId = `config/script/config/${SETUP_IDS.wait}`;
   // Legacy wait script is left untouched; the card's owned automation no longer calls it.
   if (own.triggers.length) await hass.callApi('POST', `config/automation/config/${SETUP_IDS.automation}`, own);
   else if (had) await hass.callApi('DELETE', `config/automation/config/${SETUP_IDS.automation}`);
@@ -413,6 +413,7 @@ const setupMaintenance = async (hass, config) => {
 
 /** Takes the card's alerts and scheduled cleanup out again (the script stays). */
 const teardownMaintenance = async (hass, config) => {
+  if (!hass?.user?.is_admin) throw new Error('Maintenance setup requires an administrator.');
   if (schedulerAvailable(hass)) {
     const list = await hass.callWS({ type: 'scheduler' });
     for (const item of ownedSchedules(list, config.cleanup_script || `script.${SETUP_IDS.script}`)) {
@@ -1566,7 +1567,6 @@ const RP_SCHEMA = [
     ] },
   ] },
 ];
-const MAINT_KEYS = ['maintenance', 'alerts', 'cleanup', 'tuya_restore_scope', 'leftover_files', 'keep_backups', 'camera_clip_hours', 'cleanup_extra', 'ram_apps', 'notify', 'alert_temperature', 'alert_disk', 'alert_ram'];
 /** The choices for who gets the messages: all phones, Home Assistant notifications, then every notify entity and service. */
 const notifyOptions = (hass) => [
   { value: ALL_PHONES, label: 'All phones (Home Assistant app)' },
@@ -1574,7 +1574,7 @@ const notifyOptions = (hass) => [
   ...Object.keys(hass?.states ?? {}).filter((id) => id.startsWith('notify.')).map((id) => ({ value: id, label: hass.states[id].attributes?.friendly_name || id })),
   ...Object.keys(hass?.services?.notify ?? {}).filter((x) => !['send_message', 'persistent_notification', 'notify'].includes(x)).map((x) => ({ value: `notify.${x}`, label: `notify.${x}` })),
 ];
-const RP_LABELS = { time_format: 'Schedule clock format', cleanup: 'The Clean up button does (pick what you want; options for things this system has show up by themselves)', leftover_files: 'Leftover files of removed apps & integrations: when found', tuya_restore_scope: 'Tuya Local: which configs to put back after an update', keep_backups: 'Old backups: how many to keep', camera_clip_hours: 'Camera videos: delete after (hours)', cleanup_extra: 'Also run these scripts in the cleanup (your own)', alerts: 'Health alerts (only for the Pi sensors this system has)', weekly_cleanup: 'Scheduled cleanup (the days and time are set in the card: Maintenance → Scheduled cleanup)', maintenance: 'Maintenance: turn on to create one cleanup script and one automation with the Pi alerts and the scheduled cleanup (turning it off takes the alerts and the schedule out again)', name: 'Name (default: board name)', notify: 'Send alerts and cleanup messages to (one or more; empty: your phone, else Home Assistant notifications)', alert_temperature: 'Alert above (CPU)', alert_disk: 'Alert above (disk)', alert_ram: 'Alert above (RAM)', cleanup_days: 'Cleanup days (any days)', cleanup_time: 'Cleanup time', cleanup_script: 'Clean up system: script', section: 'Section shown first', cpu: 'CPU usage (%)', cpu_temperature: 'CPU temperature', ram: 'RAM usage (%)', load: 'CPU load', fan: 'Fan speed (optional)', power: 'Power supply (Raspberry Pi Power Supply Checker)', last_boot: 'Last boot (System Monitor; uptime)', memory_use: 'RAM used', memory_free: 'RAM free', swap: 'Swap usage (%)', disk_usage: 'Disk usage (%)', disk_use: 'Disk used', disk_free: 'Disk free', ip: 'IP address', throughput_in: 'Download rate', throughput_out: 'Upload rate', network_in: 'Data received', network_out: 'Data sent', packets_in: 'Packets in', packets_out: 'Packets out' };
+const RP_LABELS = { time_format: 'Schedule clock format', cleanup: 'The Clean up button does (pick what you want; options for things this system has show up by themselves)', keep_backups: 'Old backups: how many to keep', cleanup_extra: 'Also run these scripts in the cleanup (your own)', alerts: 'Health alerts (only for the Pi sensors this system has)', weekly_cleanup: 'Scheduled cleanup (the days and time are set in the card: Maintenance → Scheduled cleanup)', maintenance: 'Enable Maintenance (choose the actions below, then apply)', name: 'Name (default: board name)', notify: 'Send alerts and cleanup messages to (one or more; empty: your phone, else Home Assistant notifications)', alert_temperature: 'Alert above (CPU)', alert_disk: 'Alert above (disk)', alert_ram: 'Alert above (RAM)', cleanup_days: 'Cleanup days (any days)', cleanup_time: 'Cleanup time', cleanup_script: 'Clean up system: script', section: 'Section shown first', cpu: 'CPU usage (%)', cpu_temperature: 'CPU temperature', ram: 'RAM usage (%)', load: 'CPU load', fan: 'Fan speed (optional)', power: 'Power supply (Raspberry Pi Power Supply Checker)', last_boot: 'Last boot (System Monitor; uptime)', memory_use: 'RAM used', memory_free: 'RAM free', swap: 'Swap usage (%)', disk_usage: 'Disk usage (%)', disk_use: 'Disk used', disk_free: 'Disk free', ip: 'IP address', throughput_in: 'Download rate', throughput_out: 'Upload rate', network_in: 'Data received', network_out: 'Data sent', packets_in: 'Packets in', packets_out: 'Packets out' };
 
 class RaspberryPiCardEditor extends HTMLElement {
   setConfig(config) { this._config = { ...config }; this._render(); }
@@ -1587,23 +1587,19 @@ class RaspberryPiCardEditor extends HTMLElement {
       this._form.addEventListener('value-changed', (ev) => {
         const value = { ...ev.detail.value };
         Object.keys(value).forEach((k) => { if (value[k] === '' || value[k] === undefined || value[k] === null) delete value[k]; });
-        const before = this._config;
-        const beforeForm = JSON.parse(this._form.__data || JSON.stringify(before));
         this._config = { type: this._config.type, ...value };
+        this._result = '';
         this._changed();
-        // Maintenance: turning it on creates everything, turning it off takes the alerts out, changing a setting updates them.
-        const changed = MAINT_KEYS.some((k) => JSON.stringify(beforeForm[k]) !== JSON.stringify(this._config[k]));
-        if (changed && (this._config.maintenance || before.maintenance)) {
-          clearTimeout(this._sync);
-          this._sync = setTimeout(() => this._apply(!!this._config.maintenance), 1200);
-        }
         this._render();
       });
       this.appendChild(this._form);
-      // Extras some cleanup options need (scripts, shell commands): status, an Add button and a Restart button.
+      // Explicitly apply the selected maintenance actions; editing alone never writes backend configurations.
       this._extras = document.createElement('div');
       this._extras.style.cssText = 'margin-top:12px;padding:12px;border:1px solid var(--divider-color);border-radius:12px;display:none;font-size:13px';
-      this._extras.addEventListener('click', (ev) => { const b = ev.target.closest('button[data-x]'); if (b && !b.disabled) void 0; });
+      this._applyButton = document.createElement('button');
+      this._applyButton.type = 'button';
+      this._applyButton.addEventListener('click', () => this._apply(!!this._config.maintenance));
+      this._extras.appendChild(this._applyButton);
       this.appendChild(this._extras);
       this._note = document.createElement('div');
       this._note.style.cssText = 'margin-top:12px;color:var(--secondary-text-color);font-size:13px';
@@ -1613,28 +1609,36 @@ class RaspberryPiCardEditor extends HTMLElement {
     // it really changed, so the form isn't rebuilt (and a field being typed in doesn't lose focus) several times a second.
     const setIf = (key, value) => { const json = JSON.stringify(value); if (this._form[`__${key}`] !== json) { this._form[`__${key}`] = json; this._form[key] = value; } };
     this._form.hass = this._hass;
-    setIf('data', this._config.maintenance ? { time_format: '24h', alerts: true, cleanup: defaultCleanup(this._hass), leftover_files: 'ask', tuya_restore_scope: 'in_use', keep_backups: 3, camera_clip_hours: 24, ...this._config } : { time_format: '24h', ...this._config });
+    setIf('data', this._config.maintenance ? { time_format: '24h', alerts: true, cleanup: defaultCleanup(this._hass), keep_backups: 3, ...this._config } : { time_format: '24h', ...this._config });
     const opts = cleanupOptions(this._hass);
     setIf('schema', JSON.parse(JSON.stringify(RP_SCHEMA.filter((x) => !x.maintenance || this._config.maintenance)).replace('"CLEANUP_OPTIONS"', JSON.stringify(opts)).replace('"NOTIFY_OPTIONS"', JSON.stringify(notifyOptions(this._hass)))));
     this._renderExtras();
-    if (!this._busy) this._note.textContent = this._config.maintenance ? 'Maintenance is set up: one script (System - Clean Up, Free up RAM included) and one automation (System - Raspberry Pi health alerts). Set cleanup times separately in Scheduled cleanup.' : '';
+    if (!this._busy) this._note.textContent = this._result || (this._config.maintenance ? 'Choose the cleanup steps and optional health alerts, then apply. Only the card-owned script and automation are updated. Set times in Scheduled cleanup.' : '');
   }
 
   _changed() { this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: this._config }, bubbles: true, composed: true })); }
 
-  _renderExtras() { if (this._extras) this._extras.style.display = 'none'; }
+  _renderExtras() {
+    if (!this._extras) return;
+    const canApply = !!this._hass?.user?.is_admin && (!!this._config.maintenance || !!this._config.cleanup_script);
+    this._extras.style.display = canApply ? 'block' : 'none';
+    this._applyButton.disabled = !canApply || !!this._busy;
+    this._applyButton.textContent = this._config.maintenance ? 'Apply maintenance setup' : 'Disable maintenance actions';
+  }
 
   async _apply(on) {
+    if (!this._hass?.user?.is_admin || this._busy) return;
     this._busy = true;
+    this._result = '';
+    this._renderExtras();
     this._note.textContent = on ? 'Setting up maintenance…' : 'Taking the maintenance alerts out…';
     try {
       const next = on ? await setupMaintenance(this._hass, this._config) : await teardownMaintenance(this._hass, this._config);
       this._config = { ...this._config, ...next };
       this._changed();
-      this._busy = false;
-      this._render();
-      if (!on) this._note.textContent = 'Maintenance is off: the alerts and card-owned cleanup schedules are disabled. The scripts were kept.';
-    } catch (e) { this._busy = false; this._note.textContent = `Maintenance setup failed: ${e?.message ?? e?.body?.message ?? e}`; }
+      this._result = on ? 'Maintenance setup applied. Save the card to keep the selected settings.' : 'Maintenance alerts and card-owned cleanup schedules are disabled. The script was kept; save the card.';
+    } catch (e) { this._result = `Maintenance setup failed: ${e?.message ?? e?.body?.message ?? e}`; }
+    finally { this._busy = false; this._render(); }
   }
 }
 RaspberryPiCard.setupMaintenance = setupMaintenance;

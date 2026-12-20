@@ -171,7 +171,7 @@ test('file editor access and whole-dashboard save are absent', () => {
 });
 test('setup never reads or writes unrelated automations', async () => {
   const calls = [];
-  const h = { ...full(), callApi: async (verb, url, body) => { calls.push({verb,url,body}); if (verb === 'GET') throw Error('not found'); }, callWS: async (msg) => { calls.push(msg); return { automation: ['automation.unrelated'] }; } };
+  const h = { ...full(), user: {is_admin:true}, callApi: async (verb, url, body) => { calls.push({verb,url,body}); if (verb === 'GET') throw Error('not found'); }, callWS: async (msg) => { calls.push(msg); return { automation: ['automation.unrelated'] }; } };
   await get('setupMaintenance')(h, {cleanup:['database','camera_clips','file_leftovers'], cleanup_schedules:[{days:['fri'],time:'03:30'}]});
   assert.ok(calls.some(x=>x.verb==='POST' && x.url==='config/automation/config/raspberry_pi_health'));
   assert.ok(!calls.some(x=>x.type==='search/related' || String(x.url).includes('unrelated')));
@@ -319,4 +319,35 @@ test('refresh of retired cleanup script only writes the owned script and never r
   old={description:'Not owned'}; await card._refreshScheduleScript();
   assert.equal(writes.length,1);
   assert.match(card._fixMsg,/another configuration/);
+});
+
+
+test('setup respects selected cleanup operations and can omit health automation', async () => {
+  const calls=[];
+  const h={...full(),user:{is_admin:true},callApi:async(verb,url,body)=>{calls.push({verb,url,body});if(verb==='GET')throw Error('not found');},callWS:async()=>{}};
+  const result=await get('setupMaintenance')(h,{cleanup:['system_log','camera_clips'],alerts:false});
+  const writes=calls.filter(x=>x.verb==='POST');
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].url,'config/script/config/raspberry_pi_cleanup');
+  assert.match(text(writes[0]),/system_log.clear/);
+  assert.doesNotMatch(text(writes[0]),/recorder.purge|shell_command/);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.cleanup)),['system_log']);
+});
+test('non-admin and ambiguous read errors cannot write maintenance configuration', async () => {
+  const calls=[];
+  const h={...full(),user:{is_admin:false},callApi:async(...args)=>{calls.push(args);throw Error('Network failure');}};
+  await assert.rejects(get('setupMaintenance')(h,{}),/administrator/);
+  await assert.rejects(get('teardownMaintenance')(h,{}),/administrator/);
+  assert.equal(calls.length,0);
+  h.user.is_admin=true;
+  await assert.rejects(get('setupMaintenance')(h,{}),/Network failure/);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0][0],'GET');
+});
+test('editor does not automatically apply backend writes on form changes', () => {
+  const src=fs.readFileSync(path.join(__dirname,'../dist/raspberry-pi-card.js'),'utf8');
+  const editor=src.slice(src.indexOf('class RaspberryPiCardEditor'),src.indexOf('RaspberryPiCard.setupMaintenance ='));
+  assert.doesNotMatch(editor,/setTimeout\(.*_apply/);
+  assert.match(editor,/Apply maintenance setup/);
+  assert.match(editor,/\!this\._hass\?\.user\?\.is_admin/);
 });

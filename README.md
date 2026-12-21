@@ -76,6 +76,10 @@ manual_cleanup_days:
 manual_cleanup_time: "03:30"
 ```
 
+### Advanced file maintenance (optional separate download)
+
+[Download the standalone administrator terminal tool and read its instructions](https://github.com/matanmesika/raspberry-pi-card/tree/advanced-maintenance-tools/advanced-maintenance). This separate preview branch is not included in the dashboard card's HACS distribution. It provides read-only file inventory, scoped media quarantine, restoration, permanent deletion and configurable retention, and backup/restoration of missing custom Tuya Local profiles. These are manual terminal operations; the card neither installs nor executes the tool, and its native YAML export does not include privileged shell commands. Retention and automatic missing-profile restoration require a separately configured trusted host scheduler. This approach still requires real HAOS validation and reviewer feedback.
+
 ### Cleanup options
 
 | Option | Does |

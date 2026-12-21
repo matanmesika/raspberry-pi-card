@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '2.1.4';
+const CARD_VERSION = '2.1.5-dev';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -410,6 +410,30 @@ const setupMaintenance = async (hass, config) => {
   else if (had) await hass.callApi('DELETE', `config/automation/config/${SETUP_IDS.automation}`);
   return out;
 };
+
+/** Generate a reviewable manual package from the selected options without writing or calling any HA service.
+ * JSON is valid YAML; this preserves nested HA actions and multiline templates without lossy escaping. */
+const maintenancePackage = (hass, config) => {
+  if (!hass?.user?.is_admin || config?.maintenance !== true) throw new Error('Maintenance export requires an administrator and enabled Maintenance.');
+  const c = { ...detectSensors(hass), ...config };
+  if (![].concat(c.notify ?? []).filter(Boolean).length) { const p = myPhone(hass); if (p) c.notify = [p]; }
+  c.cleanup = (Array.isArray(c.cleanup) ? c.cleanup : defaultCleanup(hass)).filter(k => CLEANUP.some(o => o.value === k && (!o.needs || o.needs(hass))));
+  c.cleanup_script = `script.${SETUP_IDS.script}`;
+  const out = { script: { [SETUP_IDS.script]: cleanupScript(c, hass) } };
+  let auto = { id: SETUP_IDS.automation, triggers: [], conditions: [], actions: [], mode: 'queued', max: 10, max_exceeded: 'silent',
+    description: 'Made by the Raspberry Pi card: Raspberry Pi health alerts. Change settings in the card editor.' };
+  const alerts = c.alerts !== false ? healthParts(c, 'alerts', hass) : { triggers: [] };
+  auto = mergeParts(auto, alerts, 'alerts');
+  if (auto.triggers.length) { auto.alias = ownAlias(c, { alerts: true }); out.automation = [auto]; }
+  return out;
+};
+const maintenancePackageText = (hass, config) => [
+  '# Raspberry Pi Card — optional manual maintenance package.',
+  '# Review before installation. Do not install alongside a script/automation with the same IDs.',
+  '# This does not install integrations, update backup policy, or export Scheduler jobs.',
+  '# See the card README for setup instructions; this is JSON syntax, also valid YAML.',
+  JSON.stringify(maintenancePackage(hass, config), null, 2), ''
+].join('\n');
 
 /** Takes the card's alerts and scheduled cleanup out again (the script stays). */
 const teardownMaintenance = async (hass, config) => {
@@ -1660,6 +1684,19 @@ class RaspberryPiCardEditor extends HTMLElement {
       this._applyButton.type = 'button';
       this._applyButton.addEventListener('click', () => this._apply(!!this._config.maintenance));
       this._extras.appendChild(this._applyButton);
+      this._exportButton = document.createElement('button');
+      this._exportButton.type = 'button';
+      this._exportButton.textContent = 'Download script & automation (YAML)';
+      this._exportButton.style.cssText = 'margin:8px 0;display:block';
+      this._exportButton.addEventListener('click', () => this._downloadMaintenance());
+      this._extras.appendChild(this._exportButton);
+      this._manualLink = document.createElement('a');
+      this._manualLink.href = 'https://github.com/matanmesika/raspberry-pi-card#manual-maintenance-setup';
+      this._manualLink.target = '_blank'; this._manualLink.rel = 'noopener noreferrer';
+      this._manualLink.textContent = 'Manual setup & optional integration';
+      this._manualLink.style.display = 'block';
+      this._extras.appendChild(this._manualLink);
+
       this.appendChild(this._extras);
       this._note = document.createElement('div');
       this._note.style.cssText = 'margin-top:12px;color:var(--secondary-text-color);font-size:13px';
@@ -1683,7 +1720,24 @@ class RaspberryPiCardEditor extends HTMLElement {
     const canApply = !!this._hass?.user?.is_admin && (!!this._config.maintenance || !!this._config.cleanup_script);
     this._extras.style.display = canApply ? 'block' : 'none';
     this._applyButton.disabled = !canApply || !!this._busy;
+    this._exportButton.disabled = !canApply || !this._config.maintenance || !!this._busy;
+    this._exportButton.style.display = this._config.maintenance ? 'block' : 'none';
+    this._manualLink.style.display = this._config.maintenance ? 'block' : 'none';
     this._applyButton.textContent = this._config.maintenance ? 'Apply maintenance setup' : 'Disable maintenance actions';
+  }
+
+  _downloadMaintenance() {
+    if (!this._hass?.user?.is_admin || !this._config?.maintenance || this._busy) return;
+    try {
+      const content = maintenancePackageText(this._hass, this._config);
+      const url = URL.createObjectURL(new Blob([content], { type: 'application/yaml;charset=utf-8' }));
+      const link = document.createElement('a');
+      link.href = url; link.download = 'raspberry_pi_maintenance.yaml';
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this._result = 'Manual package downloaded. Review its instructions before installing; nothing was changed in Home Assistant.';
+    } catch (e) { this._result = `Maintenance export failed: ${e?.message ?? e}`; }
+    this._render();
   }
 
   async _apply(on) {

@@ -530,7 +530,7 @@ test('maintenance handlers are unavailable without both admin and explicit opt-i
 
 test('advanced maintenance copy-source notice is visible only for administrator opt-in', () => {
   const editor=new (elements.get('raspberry-pi-card-editor'))();
-  for (const key of ['_extras','_applyButton','_scriptCopyButton','_automationCopyButton','_yamlBox','_manualLink','_advancedLink','_advancedNote','_downloads','_configCopyButton','_advancedScriptLink']) editor[key]={style:{}};
+  for (const key of ['_extras','_applyButton','_scriptCopyButton','_automationCopyButton','_yamlBox','_manualLink','_advancedLink','_advancedNote','_downloads','_configCopyButton','_advancedScriptLink','_advancedCopyButton']) editor[key]={style:{}};
   for(const [admin,enabled] of [[false,false],[false,true],[true,false],[true,true]]) {
     editor._hass={user:{is_admin:admin}};
     editor._config={maintenance:enabled};
@@ -542,6 +542,7 @@ test('advanced maintenance copy-source notice is visible only for administrator 
     assert.equal(editor._configCopyButton.disabled,!(admin&&enabled));
     assert.equal(editor._scriptCopyButton.disabled,!(admin&&enabled));
     assert.equal(editor._automationCopyButton.disabled,!(admin&&enabled));
+    assert.equal(editor._advancedCopyButton.disabled,!(admin&&enabled));
   }
 });
 
@@ -576,6 +577,7 @@ test('copy handlers reject non-admin and unselected maintenance', async () => {
     await editor._copyMaintenance('configuration');
     await editor._copyMaintenance('script');
     await editor._copyMaintenance('automation');
+    await editor._copyMaintenance('advanced');
   }
 });
 
@@ -603,4 +605,26 @@ test('separate clipboard snippets contain only the intended file shape and have 
   assert.equal(typeof editor._downloadMaintenance,'undefined');
   await editor._copyMaintenance('package');
   assert.equal(copies.length,3);
+});
+
+test('advanced direct copy provides the exact pinned Python source and never contacts the backend', async () => {
+  const crypto=require('node:crypto');
+  const source=get('ADVANCED_TOOL_SOURCE');
+  assert.equal(crypto.createHash('sha256').update(source,'utf8').digest('hex'),'7f797221ebcd28730dc6c4963e2bb001d461b50987187b271b1d1adb227499ae');
+  const deny=()=>{throw Error('Unexpected backend call');};
+  const editor=new (elements.get('raspberry-pi-card-editor'))();
+  editor._hass={user:{is_admin:true},callApi:deny,callWS:deny,callService:deny};
+  editor._config={maintenance:true};
+  editor._render=()=>{};
+  editor._yamlBox={style:{},focus(){},select(){}};
+  let copied;
+  context.navigator={clipboard:{writeText:async value=>{copied=value;}}};
+  await editor._copyMaintenance('advanced');
+  assert.equal(copied,source);
+  assert.equal(editor._yamlBox.value,source);
+  assert.match(editor._result,/Nothing was installed or run/);
+  context.navigator={clipboard:{writeText:async()=>{throw Error('Clipboard unavailable');}}};
+  await editor._copyMaintenance('advanced');
+  assert.equal(editor._yamlBox.value,source);
+  assert.match(editor._result,/ready to copy manually/);
 });

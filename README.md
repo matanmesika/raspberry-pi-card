@@ -48,6 +48,15 @@ Everything is found automatically. Add the card and it works.
 
 Administrators can enable Maintenance in the card editor, select the wanted actions and click **Apply maintenance setup**, then save the card. Editing selections alone does not create or update backend configuration. The card creates only its own cleanup script (`script.raspberry_pi_cleanup`) and, when health alerts or legacy cleanup triggers are enabled, one automation (ID `raspberry_pi_health`). It never edits unrelated automations, configuration YAML or the entire dashboard. Opening a dashboard does not install or rewrite scripts.
 
+### Manual maintenance setup
+
+Administrators who prefer to manage their own files can select Maintenance actions in the card editor and use **Download script & automation (YAML)** instead of **Apply maintenance setup**. The download is a Home Assistant package, containing the selected cleanup script and, if enabled, one health automation. JSON syntax is used because it is also valid YAML. Exporting does not call a service, install anything, or change Home Assistant.
+
+- Review the package before adding it to your configured [Home Assistant packages](https://www.home-assistant.io/docs/configuration/packages/) directory. Do not install it as a second copy of an existing script or automation with the same IDs. Do not overwrite your existing configuration files.
+- Run the Home Assistant configuration check before restarting. In the card YAML, set `cleanup_script: script.raspberry_pi_cleanup` and keep the same Maintenance options. Save the card.
+- Backup retention is a separate Home Assistant setting; set it manually if chosen. Existing Scheduler jobs are not exported, and can be managed from Scheduled cleanup.
+- The optional local file maintenance integration is not distributed with this card. If it is already installed, read-only File inventory is offered as a selectable action. Host file deletion, quarantine, automatic retention and Tuya profile recovery require separate integration development/review; the export does not provide these operations.
+
 ### Cleanup options
 
 | Option | Does |

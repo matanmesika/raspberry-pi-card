@@ -1779,6 +1779,16 @@ class RaspberryPiCardEditor extends HTMLElement {
       this._manualLink.textContent = 'Manual YAML setup instructions';
       this._manualLink.style.display = 'block';
       this._extras.appendChild(this._manualLink);
+      this._advancedLink = document.createElement('a');
+      this._advancedLink.href = 'https://github.com/matanmesika/raspberry-pi-card/tree/advanced-maintenance-tools/advanced-maintenance';
+      this._advancedLink.target = '_blank'; this._advancedLink.rel = 'noopener noreferrer';
+      this._advancedLink.textContent = 'Advanced file maintenance — optional manual download';
+      this._advancedLink.style.cssText = 'display:block;margin-top:8px';
+      this._extras.appendChild(this._advancedLink);
+      this._advancedNote = document.createElement('div');
+      this._advancedNote.textContent = 'Separate administrator terminal tool: file inventory, quarantine, restore, retention and Tuya Local profiles. Not installed or run by this card.';
+      this._advancedNote.style.cssText = 'color:var(--secondary-text-color);margin-top:4px';
+      this._extras.appendChild(this._advancedNote);
 
       this.appendChild(this._extras);
       this._note = document.createElement('div');
@@ -1809,6 +1819,7 @@ class RaspberryPiCardEditor extends HTMLElement {
     this._copyButton.disabled = !canApply || !this._config.maintenance || !!this._busy;
     if (!canApply || !this._config.maintenance) { this._yamlBox.value = ''; this._yamlBox.style.display = 'none'; }
     this._manualLink.style.display = this._config.maintenance ? 'block' : 'none';
+    this._advancedLink.style.display = this._advancedNote.style.display = canApply && this._config.maintenance === true ? 'block' : 'none';
     this._applyButton.textContent = this._config.maintenance ? 'Apply maintenance setup' : 'Disable maintenance actions';
   }
 

@@ -78,7 +78,7 @@ manual_cleanup_time: "03:30"
 
 ### `configuration.yaml` — optional manual installation
 
-The HACS card and its automatic native maintenance setup do **not** require any new entry in `configuration.yaml`. The card does not overwrite or download that file.
+The HACS card and its automatic native maintenance setup do **not** require any new entry in `configuration.yaml`. The card never overwrites your configuration. In the administrator-only, opt-in **Maintenance files & setup** section of the editor, use **Copy configuration.yaml snippet** or **Download configuration.yaml snippet** for the optional manual packages layout. The snippet is not your full configuration and must be merged only if needed. The same section includes the script & automation YAML export and a link to the standalone advanced Python script and its guide.
 
 For administrators who prefer the YAML export, choose **one** of these layouts:
 
@@ -104,7 +104,7 @@ The optional standalone advanced file maintenance tool uses a trusted administra
 
 ### Advanced file maintenance (optional separate download)
 
-[Download the standalone administrator terminal tool and read its instructions](https://github.com/matanmesika/raspberry-pi-card/tree/advanced-maintenance-tools/advanced-maintenance). This separate preview branch is not included in the dashboard card's HACS distribution. It provides read-only file inventory, scoped media quarantine, restoration, permanent deletion and configurable retention, and backup/restoration of missing custom Tuya Local profiles. These are manual terminal operations; the card neither installs nor executes the tool, and its native YAML export does not include privileged shell commands. Retention and automatic missing-profile restoration require a separately configured trusted host scheduler. This approach still requires real HAOS validation and reviewer feedback.
+[Read the standalone administrator terminal tool instructions](https://github.com/matanmesika/raspberry-pi-card/tree/advanced-maintenance-tools/advanced-maintenance). The card links to a [pinned Python script](https://github.com/matanmesika/raspberry-pi-card/blob/45b4600589dd95e77522c126bc68031d3e06686e/advanced-maintenance/raspberry_pi_advanced.py), where GitHub offers the file download. This separate preview branch is not included in the dashboard card's HACS distribution. It provides read-only file inventory, scoped media quarantine, restoration, permanent deletion and configurable retention, and backup/restoration of missing custom Tuya Local profiles. These are manual terminal operations; the card neither installs nor executes the tool, and its native YAML export does not include privileged shell commands. Retention and automatic missing-profile restoration require a separately configured trusted host scheduler. This approach still requires real HAOS validation and reviewer feedback.
 
 ### Cleanup options
 
@@ -228,3 +228,4 @@ This is an unofficial project, not affiliated with Raspberry Pi Ltd. Raspberry P
 **הגדרה:** `type: custom:raspberry-pi-card`. הכרטיס מוצא לבד את החיישנים. בעורך מפעילים Maintenance, מסמנים מה הניקוי עושה, בוחרים לאן נשלחות ההתראות ואילו אפליקציות Free up RAM עוצר. לוחצים Apply maintenance setup ושומרים את הכרטיס. נוצר סקריפט תחזוקה אחד, ואוטומציה אחת אם נבחרו התראות או קיימים טריגרים קודמים של הכרטיס. הכרטיס לא משנה את configuration.yaml ואינו מוחק קבצים או משחזר קונפיגים.
 
 **התקנה ידנית ללא אינטגרציה נוספת:** בעורך הכרטיס בוחרים Manage script and automation manually (YAML), מסמנים פעולות והתראות, ובוחרים ימים ושעה אם רוצים תזמון. Copy script & automation (YAML) מעתיק את הקוד ו-Download שומר קובץ. [דוגמת YAML](docs/manual-maintenance.yaml). אין סריקת מערכת קבצים, מחיקת קבצים או שחזור Tuya במצב העצמאי.
+

@@ -424,3 +424,19 @@ test('file inventory is an opt-in cleanup step only with the separate service', 
   card._config.cleanup=['file_inventory'];
   assert.ok(card._inventoryAvailable());
 });
+
+test('manual export is read-only, administrator-only and matches the selected actions', () => {
+  const deny = () => { throw Error('Export must not contact the backend'); };
+  const h={...full(),user:{is_admin:true},callApi:deny,callWS:deny,callService:deny};
+  const c={maintenance:true,cleanup:['system_log','camera_clips'],alerts:true,notify:[]};
+  const pkg=get('maintenancePackage')(h,c);
+  assert.deepEqual(Object.keys(pkg.script),['raspberry_pi_cleanup']);
+  assert.equal(pkg.automation.length,1);
+  assert.equal(pkg.automation[0].id,'raspberry_pi_health');
+  assert.match(text(pkg),/system_log.clear/);
+  assert.doesNotMatch(text(pkg),/recorder.purge|shell_command|delete_files/);
+  assert.deepEqual(JSON.parse(get('maintenancePackageText')(h,c).split('\n').filter(x=>!x.startsWith('#')).join('\n')),JSON.parse(text(pkg)));
+  assert.equal(get('maintenancePackage')(h,{...c,alerts:false}).automation,undefined);
+  assert.throws(()=>get('maintenancePackage')({...h,user:{is_admin:false}},c),/administrator/);
+  assert.throws(()=>get('maintenancePackage')(h,{...c,maintenance:false}),/enabled Maintenance/);
+});

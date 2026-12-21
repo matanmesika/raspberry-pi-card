@@ -370,6 +370,7 @@ const findOwn = async (hass) => (await hass.callWS({ type: 'get_states' })).find
 /** Creates the cleanup script if none is chosen, and adds the alerts and weekly cleanup to the chosen automations
  *  (or to one automation of its own). Returns the card config pointing to them. */
 const setupMaintenance = async (hass, config) => {
+  if (config?.manual_maintenance === true) throw new Error('Manual Maintenance: manage the script and automation in YAML.');
   if (!hass?.user?.is_admin) throw new Error('Maintenance setup requires an administrator.');
   const c = { ...detectSensors(hass), ...config };
   // Who gets the messages: the ones chosen in the card (removed ones are skipped); none yet: the phone of whoever sets it up.
@@ -413,6 +414,11 @@ const setupMaintenance = async (hass, config) => {
 
 /** Generate a reviewable manual package from the selected options without writing or calling any HA service.
  * JSON is valid YAML; this preserves nested HA actions and multiline templates without lossy escaping. */
+const manualSchedule = c => {
+  const days = DAYS.map(([v]) => v).filter(v => Array.isArray(c.manual_cleanup_days) && c.manual_cleanup_days.includes(v));
+  const time = String(c.manual_cleanup_time || '').slice(0, 5);
+  return days.length && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) ? { days, time, enabled: true } : undefined;
+};
 const maintenancePackage = (hass, config) => {
   if (!hass?.user?.is_admin || config?.maintenance !== true) throw new Error('Maintenance export requires an administrator and enabled Maintenance.');
   const c = { ...detectSensors(hass), ...config };
@@ -424,7 +430,13 @@ const maintenancePackage = (hass, config) => {
     description: 'Made by the Raspberry Pi card: Raspberry Pi health alerts. Change settings in the card editor.' };
   const alerts = c.alerts !== false ? healthParts(c, 'alerts', hass) : { triggers: [] };
   auto = mergeParts(auto, alerts, 'alerts');
-  if (auto.triggers.length) { auto.alias = ownAlias(c, { alerts: true }); out.automation = [auto]; }
+  const schedule = manualSchedule(c);
+  if (schedule) auto = mergeParts(auto, healthParts({ ...c, cleanup_schedules: [schedule] }, 'cleanup', hass), 'cleanup');
+  if (auto.triggers.length) {
+    auto.alias = ownAlias(c, { alerts: alerts.triggers.length > 0, cleanup: !!schedule });
+    auto.description = 'Made by the Raspberry Pi card: Raspberry Pi health alerts and scheduled cleanup. Review manually after changing selections.';
+    out.automation = [auto];
+  }
   return out;
 };
 const maintenancePackageText = (hass, config) => [
@@ -435,8 +447,23 @@ const maintenancePackageText = (hass, config) => [
   JSON.stringify(maintenancePackage(hass, config), null, 2), ''
 ].join('\n');
 
+/** Portable YAML with JSON-quoted scalar values (valid YAML double-quoted style).
+ * Round-trip through JSON first to omit undefined fields consistently with downloads. */
+const maintenanceYamlText = (hass, config) => {
+  const data = JSON.parse(JSON.stringify(maintenancePackage(hass, config)));
+  const scalar = v => JSON.stringify(v);
+  const complex = v => v !== null && typeof v === 'object' && Object.keys(v).length > 0;
+  const emit = (v, level = 0) => {
+    const pad = ' '.repeat(level);
+    return (Array.isArray(v) ? v.map(x => ['-', x]) : Object.entries(v).map(([k, x]) => [/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? k + ':' : scalar(k) + ':', x]))
+      .map(([k, x]) => complex(x) ? pad + k + '\n' + emit(x, level + 2) : pad + k + ' ' + scalar(x)).join('\n');
+  };
+  return '# Raspberry Pi Card — manual package. Review before use; do not duplicate existing IDs.\n' + emit(data) + '\n';
+};
+
 /** Takes the card's alerts and scheduled cleanup out again (the script stays). */
 const teardownMaintenance = async (hass, config) => {
+  if (config?.manual_maintenance === true) throw new Error('Manual Maintenance: manage the script and automation in YAML.');
   if (!hass?.user?.is_admin) throw new Error('Maintenance setup requires an administrator.');
   if (schedulerAvailable(hass)) {
     const list = await hass.callWS({ type: 'scheduler' });
@@ -752,6 +779,7 @@ class RaspberryPiCard extends HTMLElement {
   setConfig(config) {
     this._raw = config;
     this._config = { section: 'system', ...config };
+    if (this._config.manual_maintenance && this._config.maintenance) this._config.cleanup_script = 'script.' + SETUP_IDS.script;
     this._section = this._section ?? this._config.section;
     if (RP_KEEP) { this._section = RP_KEEP.section ?? this._section; this._sheet = RP_KEEP.sheet; this._fixMsg = RP_KEEP.msg; RP_KEEP = undefined; }
     this._built = false;
@@ -918,6 +946,10 @@ class RaspberryPiCard extends HTMLElement {
   _scheduleHtml() {
     const msg = this._fixMsg ? `<p class="msg">${esc(this._fixMsg)}</p>${this._fixMsg.includes('Reapply Maintenance') ? '<button class="save" data-sact="repair">Refresh cleanup script</button>' : ''}` : '';
     if (!this._hass?.user?.is_admin || !this._c.maintenance) return sheet('Scheduled cleanup', 'data-close="1"', '<p class="note">Enable Maintenance and use an administrator account to manage cleanup schedules.</p>');
+    if (this._config?.manual_maintenance === true) {
+      const schedule = manualSchedule(this._c);
+      return sheet('Scheduled cleanup', 'data-close="1"', '<p class="note">Manual YAML mode. Change days and time in the card editor, export again, and update the existing automation. ' + (schedule ? esc(daysText(schedule.days) + ' · ' + formatScheduleTime(schedule.time, this._c.time_format)) : 'No native schedule selected.') + '</p>');
+    }
     if (!schedulerAvailable(this._hass)) return sheet('Scheduled cleanup', 'data-close="1"', msg + '<p class="note">Install the Scheduler integration to create cleanup schedules. Existing legacy schedules are unchanged.</p>');
     if (this._scheduleLoading) return sheet('Scheduled cleanup', 'data-close="1"', '<p class="note">Loading schedules…</p>');
     if (this._scheduleError) return sheet('Scheduled cleanup', 'data-close="1"', msg + '<p class="note">Could not read schedules. No changes were made.</p><button class="save" data-sact="reload">Retry</button>');
@@ -944,7 +976,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   _schedAction(act, id) {
-    if (this._hass?.user?.is_admin !== true) return;
+    if (this._hass?.user?.is_admin !== true || this._config?.manual_maintenance === true) return;
     this._fixMsg = undefined;
     const d = this._draft, item = (this._schedules || []).find(s => s.entity_id === id);
     if (act === 'reload') return this._readOwnSchedule(true);
@@ -977,6 +1009,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   async _refreshScheduleScript() {
+    if (this._config?.manual_maintenance === true) return;
     return this._scheduleChange(async () => {
       const h = this._hass, script = this._c.cleanup_script;
       if (!this._c.maintenance || script !== `script.${SETUP_IDS.script}` || h.states[script]?.state !== 'off') throw new Error('Cleanup script is running or unavailable.');
@@ -1013,6 +1046,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   async _migrateSchedules() {
+    if (this._config?.manual_maintenance === true) return;
     return this._scheduleChange(async () => {
       const h = this._hass, script = await this._validateScheduleScript();
       const { url, auto, legacy } = await this._legacyScheduleConfig();
@@ -1253,7 +1287,7 @@ class RaspberryPiCard extends HTMLElement {
   _s(id) { return id ? this._hass?.states[id] : undefined; }
 
   async _readOwnSchedule(force = false) {
-    if (!this._hass?.user?.is_admin || !this._config?.maintenance || (!force && this._scheduleRead)) return;
+    if (!this._hass?.user?.is_admin || !this._config?.maintenance || this._config.manual_maintenance === true || (!force && this._scheduleRead)) return;
     this._scheduleRead = true;
     if (!schedulerAvailable(this._hass)) return;
     if (this._scheduleLoading) return;
@@ -1411,7 +1445,7 @@ class RaspberryPiCard extends HTMLElement {
     if (!this._hass?.user?.is_admin) return;
     if (script === `script.${SETUP_IDS.script}`) {
       const current = await this._hass.callApi('GET', `config/script/config/${SETUP_IDS.script}`).catch(() => undefined);
-      if (!current || /shell_command\.(camera_clips_cleanup|leftover_clean|tuya_local_custom_sync)/.test(JSON.stringify(current))) {
+      if ((!current && this._config?.manual_maintenance !== true) || /shell_command\.(camera_clips_cleanup|leftover_clean|tuya_local_custom_sync)/.test(JSON.stringify(current ?? {}))) {
         this._error = 'Reapply Maintenance in the card editor before running cleanup.'; this._render(); return;
       }
     }
@@ -1430,7 +1464,8 @@ class RaspberryPiCard extends HTMLElement {
     const health = this._problems === undefined && !found.length ? 'Checking…' : found.length ? `${found.length} to check · ${found[0].title}` : 'All good';
     const on = (this._schedules || []).find(x => x.enabled !== false);
     const legacy = this._legacy?.[0];
-    const when = on ? `${on.repeat_type === 'single' ? 'Once' : daysText(scheduleDays(on))} · ${formatScheduleTime(on.timeslots[0].start, this._c.time_format)}` : legacy ? `Legacy · ${daysText(cleanupDays(legacy.weekday))} · ${formatScheduleTime(legacy.at, this._c.time_format)}` : 'Off';
+    const native = this._config?.manual_maintenance === true ? manualSchedule(this._c) : undefined;
+    const when = this._config?.manual_maintenance === true ? (native ? daysText(native.days) + ' · ' + formatScheduleTime(native.time, this._c.time_format) + ' (YAML)' : 'Off') : on ? `${on.repeat_type === 'single' ? 'Once' : daysText(scheduleDays(on))} · ${formatScheduleTime(on.timeslots[0].start, this._c.time_format)}` : legacy ? `Legacy · ${daysText(cleanupDays(legacy.weekday))} · ${formatScheduleTime(legacy.at, this._c.time_format)}` : 'Off';
     // When a cleanup has finished, its answer is read at once (files found, or what was deleted).
     if (this._wasRunning && !running) this._findProblems(true);
     this._wasRunning = running;
@@ -1619,6 +1654,9 @@ const RP_SCHEMA = [
   { name: 'time_format', selector: { select: { mode: 'dropdown', options: [{ value: '24h', label: '24h' }, { value: '12h', label: '12h (AM/PM)' }] } } },
   { name: 'maintenance', selector: { boolean: {} } },
   { type: 'expandable', name: '', title: 'Maintenance: buttons, alerts and weekly cleanup', maintenance: true, schema: [
+    { name: 'manual_maintenance', selector: { boolean: {} } },
+    { name: 'manual_cleanup_days', selector: { select: { multiple: true, mode: 'list', options: DAYS.map(([value, , label]) => ({value, label})) } } },
+    { name: 'manual_cleanup_time', selector: { time: {} } },
     { name: 'cleanup', selector: { select: { multiple: true, mode: 'list', options: 'CLEANUP_OPTIONS' } } },
     { type: 'grid', name: '', schema: [
       { name: 'keep_backups', selector: { number: { min: 1, max: 20, step: 1, mode: 'box' } } },
@@ -1668,7 +1706,7 @@ const notifyOptions = (hass) => [
   ...Object.keys(hass?.states ?? {}).filter((id) => id.startsWith('notify.')).map((id) => ({ value: id, label: hass.states[id].attributes?.friendly_name || id })),
   ...Object.keys(hass?.services?.notify ?? {}).filter((x) => !['send_message', 'persistent_notification', 'notify'].includes(x)).map((x) => ({ value: `notify.${x}`, label: `notify.${x}` })),
 ];
-const RP_LABELS = { time_format: 'Schedule clock format', cleanup: 'The Clean up button does (pick what you want; options for things this system has show up by themselves)', keep_backups: 'Old backups: how many to keep', cleanup_extra: 'Also run these scripts in the cleanup (your own)', alerts: 'Health alerts (only for the Pi sensors this system has)', weekly_cleanup: 'Scheduled cleanup (the days and time are set in the card: Maintenance → Scheduled cleanup)', maintenance: 'Enable Maintenance (choose the actions below, then apply)', name: 'Name (default: board name)', notify: 'Send alerts and cleanup messages to (one or more; empty: your phone, else Home Assistant notifications)', alert_temperature: 'Alert above (CPU)', alert_disk: 'Alert above (disk)', alert_ram: 'Alert above (RAM)', cleanup_days: 'Cleanup days (any days)', cleanup_time: 'Cleanup time', cleanup_script: 'Clean up system: script', section: 'Section shown first', cpu: 'CPU usage (%)', cpu_temperature: 'CPU temperature', ram: 'RAM usage (%)', load: 'CPU load', fan: 'Fan speed (optional)', power: 'Power supply (Raspberry Pi Power Supply Checker)', last_boot: 'Last boot (System Monitor; uptime)', memory_use: 'RAM used', memory_free: 'RAM free', swap: 'Swap usage (%)', disk_usage: 'Disk usage (%)', disk_use: 'Disk used', disk_free: 'Disk free', ip: 'IP address', throughput_in: 'Download rate', throughput_out: 'Upload rate', network_in: 'Data received', network_out: 'Data sent', packets_in: 'Packets in', packets_out: 'Packets out' };
+const RP_LABELS = { manual_cleanup_days: 'Manual YAML schedule: days (none = off)', manual_cleanup_time: 'Manual YAML schedule: start time', time_format: 'Schedule clock format', cleanup: 'The Clean up button does (pick what you want; options for things this system has show up by themselves)', keep_backups: 'Old backups: how many to keep', cleanup_extra: 'Also run these scripts in the cleanup (your own)', alerts: 'Health alerts (only for the Pi sensors this system has)', weekly_cleanup: 'Scheduled cleanup (the days and time are set in the card: Maintenance → Scheduled cleanup)', maintenance: 'Enable Maintenance (choose the actions below, then apply)', name: 'Name (default: board name)', notify: 'Send alerts and cleanup messages to (one or more; empty: your phone, else Home Assistant notifications)', alert_temperature: 'Alert above (CPU)', alert_disk: 'Alert above (disk)', alert_ram: 'Alert above (RAM)', cleanup_days: 'Cleanup days (any days)', cleanup_time: 'Cleanup time', cleanup_script: 'Clean up system: script', section: 'Section shown first', cpu: 'CPU usage (%)', cpu_temperature: 'CPU temperature', ram: 'RAM usage (%)', load: 'CPU load', fan: 'Fan speed (optional)', power: 'Power supply (Raspberry Pi Power Supply Checker)', last_boot: 'Last boot (System Monitor; uptime)', memory_use: 'RAM used', memory_free: 'RAM free', swap: 'Swap usage (%)', disk_usage: 'Disk usage (%)', disk_use: 'Disk used', disk_free: 'Disk free', ip: 'IP address', throughput_in: 'Download rate', throughput_out: 'Upload rate', network_in: 'Data received', network_out: 'Data sent', packets_in: 'Packets in', packets_out: 'Packets out' };
 
 class RaspberryPiCardEditor extends HTMLElement {
   setConfig(config) { this._config = { ...config }; this._render(); }
@@ -1677,11 +1715,13 @@ class RaspberryPiCardEditor extends HTMLElement {
     if (!this._hass || !this._config) return;
     if (!this._form) {
       this._form = document.createElement('ha-form');
-      this._form.computeLabel = (s) => RP_LABELS[s.name] || s.title || s.name;
+      this._form.computeLabel = (s) => s.name === 'manual_maintenance' ? 'Manage script and automation manually (YAML)' : RP_LABELS[s.name] || s.title || s.name;
       this._form.addEventListener('value-changed', (ev) => {
         const value = { ...ev.detail.value };
         Object.keys(value).forEach((k) => { if (value[k] === '' || value[k] === undefined || value[k] === null) delete value[k]; });
         this._config = { type: this._config.type, ...value };
+        if (this._config.manual_maintenance && this._config.maintenance) this._config.cleanup_script = 'script.' + SETUP_IDS.script;
+        if (this._yamlBox) { this._yamlBox.value = ''; this._yamlBox.style.display = 'none'; }
         this._result = '';
         this._changed();
         this._render();
@@ -1700,10 +1740,20 @@ class RaspberryPiCardEditor extends HTMLElement {
       this._exportButton.style.cssText = 'margin:8px 0;display:block';
       this._exportButton.addEventListener('click', () => this._downloadMaintenance());
       this._extras.appendChild(this._exportButton);
+      this._copyButton = document.createElement('button');
+      this._copyButton.type = 'button';
+      this._copyButton.textContent = 'Copy script & automation (YAML)';
+      this._copyButton.addEventListener('click', () => this._copyMaintenance());
+      this._extras.appendChild(this._copyButton);
+      this._yamlBox = document.createElement('textarea');
+      this._yamlBox.readOnly = true;
+      this._yamlBox.setAttribute('aria-label', 'Manual maintenance YAML');
+      this._yamlBox.style.cssText = 'width:100%;min-height:150px;display:none;margin:8px 0;font-family:monospace';
+      this._extras.appendChild(this._yamlBox);
       this._manualLink = document.createElement('a');
       this._manualLink.href = 'https://github.com/matanmesika/raspberry-pi-card#manual-maintenance-setup';
       this._manualLink.target = '_blank'; this._manualLink.rel = 'noopener noreferrer';
-      this._manualLink.textContent = 'Manual setup & optional integration';
+      this._manualLink.textContent = 'Manual YAML setup instructions';
       this._manualLink.style.display = 'block';
       this._extras.appendChild(this._manualLink);
 
@@ -1718,9 +1768,9 @@ class RaspberryPiCardEditor extends HTMLElement {
     this._form.hass = this._hass;
     setIf('data', this._config.maintenance ? { time_format: '24h', alerts: true, cleanup: defaultCleanup(this._hass), keep_backups: 3, ...this._config } : { time_format: '24h', ...this._config });
     const opts = cleanupOptions(this._hass);
-    setIf('schema', JSON.parse(JSON.stringify(RP_SCHEMA.filter((x) => !x.maintenance || this._config.maintenance)).replace('"CLEANUP_OPTIONS"', JSON.stringify(opts)).replace('"NOTIFY_OPTIONS"', JSON.stringify(notifyOptions(this._hass)))));
+    setIf('schema', JSON.parse(JSON.stringify(RP_SCHEMA.filter((x) => !x.maintenance || this._config.maintenance).map(x => x.maintenance && !this._config.manual_maintenance ? { ...x, schema: x.schema.filter(field => !['manual_cleanup_days', 'manual_cleanup_time'].includes(field.name)) } : x)).replace('"CLEANUP_OPTIONS"', JSON.stringify(opts)).replace('"NOTIFY_OPTIONS"', JSON.stringify(notifyOptions(this._hass)))));
     this._renderExtras();
-    if (!this._busy) this._note.textContent = this._result || (this._config.maintenance ? 'Choose the cleanup steps and optional health alerts, then apply. Only the card-owned script and automation are updated. Set times in Scheduled cleanup.' : '');
+    if (!this._busy) this._note.textContent = this._result || (this._config.maintenance ? (this._config.manual_maintenance ? 'Choose the actions and optionally days and time, then copy or download YAML. No backend configuration is changed.' : 'Choose the cleanup steps and optional health alerts, then apply. Only the card-owned script and automation are updated. Set times in Scheduled cleanup.') : '');
   }
 
   _changed() { this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: this._config }, bubbles: true, composed: true })); }
@@ -1729,9 +1779,11 @@ class RaspberryPiCardEditor extends HTMLElement {
     if (!this._extras) return;
     const canApply = !!this._hass?.user?.is_admin && (!!this._config.maintenance || !!this._config.cleanup_script);
     this._extras.style.display = canApply ? 'block' : 'none';
-    this._applyButton.disabled = !canApply || !!this._busy;
+    this._applyButton.disabled = !canApply || !!this._busy || this._config.manual_maintenance === true;
     this._exportButton.disabled = !canApply || !this._config.maintenance || !!this._busy;
     this._exportButton.style.display = this._config.maintenance ? 'block' : 'none';
+    this._copyButton.disabled = !canApply || !this._config.maintenance || !!this._busy;
+    if (!canApply || !this._config.maintenance) { this._yamlBox.value = ''; this._yamlBox.style.display = 'none'; }
     this._manualLink.style.display = this._config.maintenance ? 'block' : 'none';
     this._applyButton.textContent = this._config.maintenance ? 'Apply maintenance setup' : 'Disable maintenance actions';
   }
@@ -1739,7 +1791,7 @@ class RaspberryPiCardEditor extends HTMLElement {
   _downloadMaintenance() {
     if (!this._hass?.user?.is_admin || !this._config?.maintenance || this._busy) return;
     try {
-      const content = maintenancePackageText(this._hass, this._config);
+      const content = maintenanceYamlText(this._hass, this._config);
       const url = URL.createObjectURL(new Blob([content], { type: 'application/yaml;charset=utf-8' }));
       const link = document.createElement('a');
       link.href = url; link.download = 'raspberry_pi_maintenance.yaml';
@@ -1750,8 +1802,21 @@ class RaspberryPiCardEditor extends HTMLElement {
     this._render();
   }
 
+  async _copyMaintenance() {
+    if (!this._hass?.user?.is_admin || !this._config?.maintenance || this._busy) return;
+    try {
+      const content = maintenanceYamlText(this._hass, this._config);
+      this._yamlBox.value = content;
+      this._yamlBox.style.display = 'block';
+      this._yamlBox.focus(); this._yamlBox.select();
+      try { await navigator.clipboard.writeText(content); this._result = 'YAML copied. No configuration was changed.'; }
+      catch (e) { this._result = 'YAML is ready to copy manually. No configuration was changed.'; }
+    } catch (e) { this._result = `YAML export failed: ${e?.message ?? e}`; }
+    this._render();
+  }
+
   async _apply(on) {
-    if (!this._hass?.user?.is_admin || this._busy) return;
+    if (!this._hass?.user?.is_admin || this._busy || this._config?.manual_maintenance === true) return;
     this._busy = true;
     this._result = '';
     this._renderExtras();

@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '2.1.6';
+const CARD_VERSION = '2.1.7';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -450,7 +450,7 @@ const maintenancePackageText = (hass, config) => [
 
 /** Portable YAML with JSON-quoted scalar values (valid YAML double-quoted style).
  * Round-trip through JSON first to omit undefined fields consistently with downloads. */
-const maintenanceYamlText = (hass, config) => {
+const maintenanceYamlText = (hass, config, kind = 'package') => {
   const data = JSON.parse(JSON.stringify(maintenancePackage(hass, config)));
   const scalar = v => JSON.stringify(v);
   const complex = v => v !== null && typeof v === 'object' && Object.keys(v).length > 0;
@@ -459,26 +459,41 @@ const maintenanceYamlText = (hass, config) => {
     return (Array.isArray(v) ? v.map(x => ['-', x]) : Object.entries(v).map(([k, x]) => [/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? k + ':' : scalar(k) + ':', x]))
       .map(([k, x]) => complex(x) ? pad + k + '\n' + emit(x, level + 2) : pad + k + ' ' + scalar(x)).join('\n');
   };
+  if (kind === 'script') return [
+    '# Raspberry Pi Card — scripts.yaml snippet, NOT a complete file.',
+    '# Manual YAML mode only. Merge or update just the raspberry_pi_cleanup mapping.',
+    '# Keep all other scripts. Do not duplicate an existing ID or wrap in script:.',
+    emit(data.script), ''
+  ].join('\n');
+  if (kind === 'automation') return [
+    '# Raspberry Pi Card — automations.yaml snippet, NOT a complete file.',
+    '# Manual YAML mode only. Merge or update just the raspberry_pi_health list item.',
+    '# Keep all other automations. Do not duplicate an existing ID or wrap in automation:.',
+    data.automation?.length ? emit(data.automation) : '# No automation is needed for these selections.',
+    ''
+  ].join('\n');
   return '# Raspberry Pi Card — manual package. Review before use; do not duplicate existing IDs.\n' + emit(data) + '\n';
 };
 
-/** Configuration snippet for the optional manual package, not a replacement for configuration.yaml. */
+/** Comment-only guidance to merge missing includes; never a replacement config. */
 const maintenanceConfigYamlText = (hass, config) => {
   if (hass?.user?.is_admin !== true || config?.maintenance !== true) throw new Error('Configuration export requires an administrator and enabled Maintenance.');
   const selected = (Array.isArray(config.cleanup) ? config.cleanup : defaultCleanup(hass));
   const lines = [
-    '# Raspberry Pi Card — configuration.yaml snippet, NOT a complete file.',
+    '# Raspberry Pi Card — configuration.yaml guidance, NOT a complete file.',
     '# Automatic setup needs no new configuration.yaml entries.',
-    '# OPTIONAL: only for manual YAML mode using the packages layout.',
-    '# Save the exported script & automation as packages/raspberry_pi_maintenance.yaml.',
-    '# If homeassistant: or packages: already exists, merge/reuse it; do not duplicate keys.',
-    '# If using existing scripts.yaml and automations.yaml includes instead, do not add this snippet.',
-    '# Do not install the same script/automation in both layouts. Validate before reloading.',
+    '# For manual YAML mode, use your existing script and automation includes.',
+    '# If those includes already exist (or you use another valid layout), change nothing.',
+    '# Only if an include is missing and you use the standard files, uncomment that line',
+    '# and merge it into the existing configuration. Never duplicate a top-level key.',
+    '# script: !include scripts.yaml',
+    '# automation: !include automations.yaml',
+    '# Validate before reloading. Never replace your configuration.yaml.',
     ''
   ];
   if (selected.includes('backups')) lines.push('# Backup retention is managed in Home Assistant backup settings, not by this snippet.');
   if (selected.includes('file_inventory')) lines.push('# File inventory works only with an already-installed compatible read-only service; no integration is installed.');
-  lines.push('homeassistant:', '  packages: !include_dir_named packages', '', '# Alternative existing includes (keep them if already present):', '# script: !include scripts.yaml', '# automation: !include automations.yaml', '');
+  lines.push('');
   return lines.join('\n');
 };
 const ADVANCED_TOOL_URL = 'https://github.com/matanmesika/raspberry-pi-card/blob/45b4600589dd95e77522c126bc68031d3e06686e/advanced-maintenance/raspberry_pi_advanced.py';
@@ -1785,30 +1800,26 @@ class RaspberryPiCardEditor extends HTMLElement {
       heading.style.cssText = 'font-weight:600;margin-bottom:8px';
       this._downloads.appendChild(heading);
       this._extras.appendChild(this._downloads);
-      this._exportButton = document.createElement('button');
-      this._exportButton.type = 'button';
-      this._exportButton.textContent = 'Download script & automation (YAML)';
-      this._exportButton.style.cssText = 'margin:8px 0;display:block';
-      this._exportButton.addEventListener('click', () => this._downloadMaintenance());
-      this._downloads.appendChild(this._exportButton);
-      this._copyButton = document.createElement('button');
-      this._copyButton.type = 'button';
-      this._copyButton.textContent = 'Copy script & automation (YAML)';
-      this._copyButton.addEventListener('click', () => this._copyMaintenance());
-      this._downloads.appendChild(this._copyButton);
+      this._scriptCopyButton = document.createElement('button');
+      this._scriptCopyButton.type = 'button';
+      this._scriptCopyButton.textContent = 'Copy scripts.yaml snippet';
+      this._scriptCopyButton.style.cssText = 'margin:8px 0;display:block';
+      this._scriptCopyButton.addEventListener('click', () => this._copyMaintenance('script'));
+      this._downloads.appendChild(this._scriptCopyButton);
+      this._automationCopyButton = document.createElement('button');
+      this._automationCopyButton.type = 'button';
+      this._automationCopyButton.textContent = 'Copy automations.yaml snippet';
+      this._automationCopyButton.style.cssText = 'margin:8px 0;display:block';
+      this._automationCopyButton.addEventListener('click', () => this._copyMaintenance('automation'));
+      this._downloads.appendChild(this._automationCopyButton);
       this._configCopyButton = document.createElement('button');
       this._configCopyButton.type = 'button';
-      this._configCopyButton.textContent = 'Copy configuration.yaml snippet';
+      this._configCopyButton.textContent = 'Copy configuration.yaml guidance';
       this._configCopyButton.style.cssText = 'margin:8px 0;display:block';
       this._configCopyButton.addEventListener('click', () => this._copyMaintenance('configuration'));
       this._downloads.appendChild(this._configCopyButton);
-      this._configDownloadButton = document.createElement('button');
-      this._configDownloadButton.type = 'button';
-      this._configDownloadButton.textContent = 'Download configuration.yaml snippet';
-      this._configDownloadButton.addEventListener('click', () => this._downloadMaintenance('configuration'));
-      this._downloads.appendChild(this._configDownloadButton);
       this._configNote = document.createElement('div');
-      this._configNote.textContent = 'No configuration.yaml changes for automatic setup. Optional packages snippet for manual YAML only; merge it, never replace your configuration.';
+      this._configNote.textContent = 'Copy-only: use manual YAML mode if installing manually. Merge only the card-owned IDs into your existing files. No configuration.yaml changes are needed for automatic setup or existing includes.';
       this._configNote.style.cssText = 'color:var(--secondary-text-color);margin-top:4px';
       this._downloads.appendChild(this._configNote);
       this._yamlBox = document.createElement('textarea');
@@ -1831,7 +1842,7 @@ class RaspberryPiCardEditor extends HTMLElement {
       this._advancedScriptLink = document.createElement('a');
       this._advancedScriptLink.href = ADVANCED_TOOL_URL;
       this._advancedScriptLink.target = '_blank'; this._advancedScriptLink.rel = 'noopener noreferrer';
-      this._advancedScriptLink.textContent = 'Get advanced Python script (download from GitHub)';
+      this._advancedScriptLink.textContent = 'View advanced Python script (copy source on GitHub)';
       this._advancedScriptLink.style.cssText = 'display:block;margin-top:6px';
       this._downloads.appendChild(this._advancedScriptLink);
       this._advancedNote = document.createElement('div');
@@ -1853,7 +1864,7 @@ class RaspberryPiCardEditor extends HTMLElement {
     setIf('schema', JSON.parse(JSON.stringify(editorSchema(this._hass, this._config)).replace('"CLEANUP_OPTIONS"', JSON.stringify(opts)).replace('"NOTIFY_OPTIONS"', JSON.stringify(notifyOptions(this._hass)))));
     this._renderExtras();
     if (this._hass?.user?.is_admin !== true) this._note.textContent = '';
-    else if (!this._busy) this._note.textContent = this._result || (this._config.maintenance ? (this._config.manual_maintenance ? 'Choose the actions and optionally days and time, then copy or download YAML. No backend configuration is changed.' : 'Choose the cleanup steps and optional health alerts, then apply. Only the card-owned script and automation are updated. Set times in Scheduled cleanup.') : '');
+    else if (!this._busy) this._note.textContent = this._result || (this._config.maintenance ? (this._config.manual_maintenance ? 'Choose the actions and optionally days and time, then copy the separate YAML snippets. No backend configuration is changed.' : 'Choose the cleanup steps and optional health alerts, then apply. Only the card-owned script and automation are updated. Set times in Scheduled cleanup.') : '');
   }
 
   _changed() { this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: this._config }, bubbles: true, composed: true })); }
@@ -1865,40 +1876,24 @@ class RaspberryPiCardEditor extends HTMLElement {
     this._applyButton.disabled = !canApply || !!this._busy || this._config.manual_maintenance === true;
     const canExport = canApply && this._config.maintenance === true;
     this._downloads.style.display = canExport ? 'block' : 'none';
-    this._configCopyButton.disabled = this._configDownloadButton.disabled = !canExport || !!this._busy;
+    this._configCopyButton.disabled = this._scriptCopyButton.disabled = this._automationCopyButton.disabled = !canExport || !!this._busy;
     this._advancedScriptLink.style.display = canExport ? 'block' : 'none';
-    this._exportButton.disabled = !canApply || !this._config.maintenance || !!this._busy;
-    this._exportButton.style.display = this._config.maintenance ? 'block' : 'none';
-    this._copyButton.disabled = !canApply || !this._config.maintenance || !!this._busy;
     if (!canApply || !this._config.maintenance) { this._yamlBox.value = ''; this._yamlBox.style.display = 'none'; }
     this._manualLink.style.display = this._config.maintenance ? 'block' : 'none';
     this._advancedLink.style.display = this._advancedNote.style.display = canApply && this._config.maintenance === true ? 'block' : 'none';
     this._applyButton.textContent = this._config.maintenance ? 'Apply maintenance setup' : 'Disable maintenance actions';
   }
 
-  _downloadMaintenance(kind = 'package') {
+  async _copyMaintenance(kind) {
     if (this._hass?.user?.is_admin !== true || this._config?.maintenance !== true || this._busy) return;
     try {
-      const content = kind === 'configuration' ? maintenanceConfigYamlText(this._hass, this._config) : maintenanceYamlText(this._hass, this._config);
-      const url = URL.createObjectURL(new Blob([content], { type: 'application/yaml;charset=utf-8' }));
-      const link = document.createElement('a');
-      link.href = url; link.download = kind === 'configuration' ? 'raspberry_pi_configuration_snippet.yaml' : 'raspberry_pi_maintenance.yaml';
-      document.body.appendChild(link); link.click(); link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      this._result = 'YAML downloaded. Review and merge the relevant file manually; nothing was changed in Home Assistant.';
-    } catch (e) { this._result = `Maintenance export failed: ${e?.message ?? e}`; }
-    this._render();
-  }
-
-  async _copyMaintenance(kind = 'package') {
-    if (this._hass?.user?.is_admin !== true || this._config?.maintenance !== true || this._busy) return;
-    try {
-      const content = kind === 'configuration' ? maintenanceConfigYamlText(this._hass, this._config) : maintenanceYamlText(this._hass, this._config);
+      if (!['script', 'automation', 'configuration'].includes(kind)) return;
+      const content = kind === 'configuration' ? maintenanceConfigYamlText(this._hass, this._config) : maintenanceYamlText(this._hass, this._config, kind);
       this._yamlBox.value = content;
       this._yamlBox.style.display = 'block';
       this._yamlBox.focus(); this._yamlBox.select();
-      try { await navigator.clipboard.writeText(content); this._result = 'YAML copied. No configuration was changed.'; }
-      catch (e) { this._result = 'YAML is ready to copy manually. No configuration was changed.'; }
+      try { await navigator.clipboard.writeText(content); this._result = 'Snippet copied. Merge only the relevant entries; no configuration was changed.'; }
+      catch (e) { this._result = 'Snippet is ready to copy manually. Merge only the relevant entries; no configuration was changed.'; }
     } catch (e) { this._result = `YAML export failed: ${e?.message ?? e}`; }
     this._render();
   }

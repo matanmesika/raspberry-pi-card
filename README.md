@@ -46,7 +46,7 @@ Everything is found automatically. Add the card and it works.
 
 ## Maintenance
 
-Administrators can enable Maintenance in the card editor, select the wanted actions and click **Apply maintenance setup**, then save the card. Editing selections alone does not create or update backend configuration. The card creates only its own cleanup script (`script.raspberry_pi_cleanup`) and, when health alerts or legacy cleanup triggers are enabled, one automation (ID `raspberry_pi_health`). It never edits unrelated automations, configuration YAML or the entire dashboard. Opening a dashboard does not install or rewrite scripts.
+Maintenance is disabled by default even for administrators. Only an administrator sees the optional Maintenance switch in the card editor; the tab, maintenance pop-ups, setup and YAML export require explicit opt-in. Administrators can enable Maintenance in the card editor, select the wanted actions and click **Apply maintenance setup**, then save the card. Editing selections alone does not create or update backend configuration. The card creates only its own cleanup script (`script.raspberry_pi_cleanup`) and, when health alerts or legacy cleanup triggers are enabled, one automation (ID `raspberry_pi_health`). It never edits unrelated automations, configuration YAML or the entire dashboard. Opening a dashboard does not install or rewrite scripts. Turning the card option off hides its controls; already installed native scripts and automations remain in Home Assistant until explicitly disabled or removed. Card-level visibility does not replace Home Assistant backend permissions.
 
 ### Manual maintenance setup
 

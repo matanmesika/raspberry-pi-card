@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '2.1.4-dev';
+const CARD_VERSION = '2.1.4';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -374,7 +374,7 @@ const setupMaintenance = async (hass, config) => {
   const c = { ...detectSensors(hass), ...config };
   // Who gets the messages: the ones chosen in the card (removed ones are skipped); none yet: the phone of whoever sets it up.
   if (![].concat(c.notify ?? []).filter(Boolean).length) { const p = myPhone(hass); if (p) c.notify = [p]; }
-  c.cleanup = (Array.isArray(c.cleanup) ? c.cleanup : defaultCleanup(hass)).filter((k) => CLEANUP.some((o) => o.value === k));
+  c.cleanup = (Array.isArray(c.cleanup) ? c.cleanup : defaultCleanup(hass)).filter((k) => CLEANUP.some((o) => o.value === k && (!o.needs || o.needs(hass))));
   const out = { ...config, cleanup: c.cleanup, ...(c.notify ? { notify: c.notify } : {}) };
   // Check the ownership marker before changing a pre-existing script or automation.
   const scriptUrl = `config/script/config/${SETUP_IDS.script}`;
@@ -439,23 +439,25 @@ const SECTIONS = [
   { id: 'maintenance', label: 'Maintenance', icon: 'mdi:broom' },
 ];
 /** What the cleanup can do. The last ones show only on a system that has them (found automatically). */
+const inventoryService = (hass) => !!hass?.services?.local_file_maintenance?.scan_files;
 const CLEANUP = [
   // For every system.
   { value: 'database', short: 'Database', label: 'System · Compact the database (history beyond the recorder retention)' },
   { value: 'leftovers', short: 'Leftover entities', label: 'System · Leftover entities: report entities their integration no longer provides (nothing is deleted)' },
+  { value: 'file_inventory', short: 'File inventory', label: 'Files · Read-only scan (requires local file maintenance integration)', needs: inventoryService },
   { value: 'backups', short: 'Backups', label: 'System · Old backups: keep only the newest automatic backups' },
   { value: 'system_log', short: 'Log', label: 'System · Clear the system log' },
 ];
 const cleanupOptions = (hass) => CLEANUP.filter((o) => !o.needs || o.needs(hass)).map(({ value, label }) => ({ value, label }));
 const DEFAULT_CLEANUP = ['database', 'leftovers'];
-/** What a new setup starts with: the basics, plus putting back the Tuya Local configs when this system has them. */
+/** New setups start with the basic native cleanup actions. */
 const defaultCleanup = () => [...DEFAULT_CLEANUP];
 /** Leftovers: restored entities ("not provided") whose integration is loaded but no longer has them.
  *  MQTT is left out: its entities come back by themselves once the device publishes again. */
 const LEFTOVER_TEMPLATE = "{% set ns = namespace(l=[]) %}{% for s in states if s.attributes.restored is defined and s.attributes.restored %}{% set e = config_entry_id(s.entity_id) %}{% if e and (config_entry_attr(e, 'state') | string) in ['loaded', 'ConfigEntryState.LOADED'] and config_entry_attr(e, 'domain') != 'mqtt' %}{% set ns.l = ns.l + [s.entity_id] %}{% endif %}{% endfor %}{{ ns.l }}";
 /** Summary uses only supported cleanup actions. */
 const doneMessage = (c, hass, want) => {
-  const labels = { database: 'Database: compacted', system_log: 'Log: cleared', backups: 'Backup retention configured', leftovers: 'Leftover entities: reviewed' };
+  const labels = { database: 'Database: compacted', system_log: 'Log: cleared', backups: 'Backup retention configured', leftovers: 'Leftover entities: reviewed', file_inventory: 'File inventory: scan requested' };
   return sendTo(c, hass, '⚙️ System Notification', 'The system cleanup finished.\n' + [...want].map(k => labels[k]).filter(Boolean).join(' · '), 'raspberry_pi_cleanup');
 };
 /** The cleanup script the card writes from the chosen options. */
@@ -472,7 +474,7 @@ const cleanupScript = (c, hass) => {
   const want = new Set((Array.isArray(c.cleanup) ? c.cleanup : DEFAULT_CLEANUP).filter((k) => {
     if (k === 'database') return can('recorder.purge');
     if (k === 'system_log') return can('system_log.clear');
-    return CLEANUP.some(o => o.value === k);
+    return CLEANUP.some(o => o.value === k && (!o.needs || o.needs(hass)));
   }));
   const seq = [];
   // Free up RAM (only: ram): the card works out the apps each time from what is running on the system (every app that
@@ -491,12 +493,13 @@ const cleanupScript = (c, hass) => {
   // The full cleanup: one message when it starts and one when it ends (same phone tag, so the end replaces the start),
   // with what every step did. The steps send nothing of their own.
   const extras = (Array.isArray(c.cleanup_extra) ? c.cleanup_extra : []).filter((id) => !hass || hass.states?.[id]);
-  const STEP_NAMES = { database: 'Database', system_log: 'System log', leftovers: 'Leftover entities', backups: 'Old backups' };
+  const STEP_NAMES = { database: 'Database', system_log: 'System log', leftovers: 'Leftover entities', backups: 'Old backups', file_inventory: 'Read-only file inventory' };
   const steps = [...want].map((k) => STEP_NAMES[k]).filter(Boolean).concat(extras.length ? ['Your scripts'] : []);
   if (steps.length) seq.push({ alias: 'Start: what this cleanup will do, and a clean slate for the summary',
     variables: { videos: 0, r: { tuya: [], entries: [], devices: [], errors: [] }, found: { count: 0, report: 0, mb: 0, failed: false }, cleaned: { count: 0, errors: 0, message: '' }, leftovers: [] } },
   say(`The system cleanup started.\nSteps: ${steps.join(' · ')}`));
   if (want.has('database')) seq.push({ alias: 'Compact the database', action: 'recorder.purge', data: { repack: true, apply_filter: true }, continue_on_error: true });
+  if (want.has('file_inventory')) seq.push({ alias: 'Read-only file inventory', action: 'local_file_maintenance.scan_files', continue_on_error: true });
   if (want.has('system_log')) seq.push({ alias: 'Clear the system log', action: 'system_log.clear', continue_on_error: true });
   extras.forEach((id) => seq.push({ alias: `Run ${id}`, action: 'script.turn_on', target: { entity_id: id }, continue_on_error: true }));
   if (want.has('leftovers')) {
@@ -1178,8 +1181,8 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   _inventoryAvailable() {
-    return this._config?.maintenance === true && this._hass?.user?.is_admin === true &&
-      !!this._hass?.services?.local_file_maintenance?.scan_files && typeof this._hass.callWS === 'function';
+    return this._config?.maintenance === true && this._config?.cleanup?.includes('file_inventory') && this._hass?.user?.is_admin === true &&
+      inventoryService(this._hass) && typeof this._hass.callWS === 'function';
   }
 
   /** Only fixed, read-only commands on the separately installed, administrator-checked integration. */

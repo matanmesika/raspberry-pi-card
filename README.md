@@ -76,6 +76,32 @@ manual_cleanup_days:
 manual_cleanup_time: "03:30"
 ```
 
+### `configuration.yaml` — optional manual installation
+
+The HACS card and its automatic native maintenance setup do **not** require any new entry in `configuration.yaml`. The card does not overwrite or download that file.
+
+For administrators who prefer the YAML export, choose **one** of these layouts:
+
+1. **Existing YAML files:** if your configuration already includes these entries, keep them as they are and merge the exported script into `scripts.yaml` and the exported automation into `automations.yaml`. Do not duplicate IDs or add another top-level key.
+
+   ```yaml
+   script: !include scripts.yaml
+   automation: !include automations.yaml
+   ```
+
+2. **Packages:** if you prefer storing the exported YAML together in one file, create `packages/raspberry_pi_maintenance.yaml` under the Home Assistant configuration directory and place the complete export there. Enable packages only if not already configured, by merging this setting into the existing `homeassistant:` mapping:
+
+   ```yaml
+   homeassistant:
+     packages: !include_dir_named packages
+   ```
+
+   Keep existing script/automation includes and unrelated packages. Do not install the same generated script and automation in both layouts.
+
+Back up the existing configuration, validate it in Home Assistant, and reload or restart as appropriate. These snippets are examples, not replacement configuration files.
+
+The optional standalone advanced file maintenance tool uses a trusted administrator terminal and needs no `shell_command` or custom integration in `configuration.yaml`. It is not a Home Assistant YAML script. Existing site-specific shell commands (camera recording cleanup, Wi-Fi QR generation, etc.) are not supplied by the card; keep any commands still used by your own automations. Never copy another user's complete configuration or credentials.
+
 ### Advanced file maintenance (optional separate download)
 
 [Download the standalone administrator terminal tool and read its instructions](https://github.com/matanmesika/raspberry-pi-card/tree/advanced-maintenance-tools/advanced-maintenance). This separate preview branch is not included in the dashboard card's HACS distribution. It provides read-only file inventory, scoped media quarantine, restoration, permanent deletion and configurable retention, and backup/restoration of missing custom Tuya Local profiles. These are manual terminal operations; the card neither installs nor executes the tool, and its native YAML export does not include privileged shell commands. Retention and automatic missing-profile restoration require a separately configured trusted host scheduler. This approach still requires real HAOS validation and reviewer feedback.

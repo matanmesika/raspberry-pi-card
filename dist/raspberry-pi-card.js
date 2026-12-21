@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '2.1.5-dev';
+const CARD_VERSION = '2.1.5-dev.2';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -764,7 +764,7 @@ class RaspberryPiCard extends HTMLElement {
     if (this._hass && (previous?.id !== hass.user?.id || !!previous?.is_admin !== !!hass.user?.is_admin)) {
       this._built = false;
       this._inventoryEpoch = (this._inventoryEpoch || 0) + 1;
-      this._inventory = undefined; this._inventoryBusy = false; this._inventoryError = '';
+      this._inventory = undefined; this._inventoryBusy = false; this._inventoryError = ''; this._inventoryCategory = 'All'; this._inventoryTotal = 0;
       this._sheet = undefined; this._draft = undefined;
     }
     this._hass = hass;
@@ -805,7 +805,7 @@ class RaspberryPiCard extends HTMLElement {
   /** Opens a sheet; a link to the card can ask for one (…?card=raspberry-pi-card&sheet=files). */
   _openSheet(sh) {
     if (sh !== 'health' && sh !== 'files') return;
-    if (sh === 'files' && (!this._inventoryAvailable() || !this._inventory?.count)) return;
+    if (sh === 'files' && (!this._inventoryAvailable() || !this._inventoryTotal)) return;
     this._sheet = sh; this._fixMsg = undefined; this._findProblems(true); this._render();
   }
 
@@ -1210,18 +1210,23 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   /** Only fixed, read-only commands on the separately installed, administrator-checked integration. */
-  async _readInventory(action = 'scan', page = 0) {
+  async _readInventory(action = 'scan', page = 0, category = this._inventoryCategory || 'All') {
     if (!this._inventoryAvailable() || this._inventoryBusy || !['scan', 'list'].includes(action)) return;
-    if (action === 'list' && (!this._inventory?.count || !Number.isInteger(page) || page < 0 || page >= Math.ceil(this._inventory.count / 50))) return;
-    if (action === 'scan') this._inventory = undefined;
+    const categories = ['All','Eligible','Folders','Installations','Video','Media','Other media files','Backups','Files'];
+    if (!categories.includes(category)) return;
+    if (action === 'list' && (!this._inventoryTotal || !Number.isInteger(page) || page < 0 ||
+        (category === this._inventoryCategory && page >= Math.max(1,Math.ceil((this._inventory?.count || 0)/50))) ||
+        (category !== this._inventoryCategory && page !== 0))) return;
+    if (action === 'scan') { this._inventory = undefined; this._inventoryTotal = 0; category = 'All'; }
     const epoch = this._inventoryEpoch || 0;
     this._inventoryBusy = true; this._inventoryError = ''; this._render();
     try {
-      const report = await this._hass.callWS({type:'local_file_maintenance/manage', action, category:'Eligible', page:action === 'scan' ? 0 : page});
+      const report = await this._hass.callWS({type:'local_file_maintenance/manage', action, category, page:action === 'scan' ? 0 : page});
       if ((this._inventoryEpoch || 0) !== epoch || !this._inventoryAvailable()) return;
       if (!report || !Number.isSafeInteger(report.count) || report.count < 0 || !Number.isSafeInteger(report.page) || !Array.isArray(report.items)) throw Error('Invalid inventory response');
-      this._inventory = report;
-      if (!report.count && this._sheet === 'files') this._sheet = undefined;
+      this._inventory = report; this._inventoryCategory = category;
+      if (category === 'All') this._inventoryTotal = report.count;
+      if (!this._inventoryTotal && this._sheet === 'files') this._sheet = undefined;
     } catch (e) {
       if ((this._inventoryEpoch || 0) === epoch && this._inventoryAvailable()) this._inventoryError = 'Inventory unavailable: ' + (e?.message || String(e));
     } finally {
@@ -1232,12 +1237,16 @@ class RaspberryPiCard extends HTMLElement {
   _filesHtml() {
     if (!this._inventoryAvailable()) return '';
     const r = this._inventory;
-    if (!r?.count) return '';
+    if (!r || !this._inventoryTotal) return '';
     const rows = r.items.map(x => `<div class="tile"><ha-icon icon="mdi:file-outline"></ha-icon><div><span class="v">${esc(x.path ?? x.name ?? x.id)}</span><span class="k">${esc(x.reason ?? x.why ?? x.category ?? '')}</span></div></div>`).join('');
     const btn = (act, label, disabled) => `<button type="button" data-inventory="${act}" ${disabled || this._inventoryBusy ? 'disabled' : ''}>${label}</button>`;
-    const body = '<p class="note">Read-only report from your separately installed integration. No files are moved, modified or deleted.</p>' +
-      (this._inventoryError ? `<p role="alert">${esc(this._inventoryError)}</p>` : '') + rows +
-      `<div style="display:flex;gap:8px;justify-content:center;margin-top:10px">${btn('prev','Previous',r.page === 0)}<span>Page ${r.page+1} / ${Math.ceil(r.count/50)}</span>${btn('next','Next',r.page+1 >= Math.ceil(r.count/50))}</div><div style="display:flex;justify-content:center;margin-top:8px">${btn('scan','Scan again',false)}</div>`;
+    const cats = ['All','Folders','Installations','Video','Media','Other media files','Backups','Files','Eligible'];
+    const filters = '<div style="display:flex;flex-wrap:wrap;gap:5px">' + cats.map(c => `<button type="button" data-inventory="category" data-category="${esc(c)}" aria-pressed="${c === this._inventoryCategory}" ${this._inventoryBusy ? 'disabled' : ''}>${esc(c)}</button>`).join('') + '</div>';
+    const body = '<p class="note">Read-only inventory, not a list of unused files. No files are moved, modified or deleted.</p>' +
+      filters + (r.truncated ? '<p role="alert">Scan reached its item limit; this report is incomplete.</p>' : '') +
+      (r.errors?.length ? '<p role="alert">Some locations could not be scanned.</p>' : '') +
+      (this._inventoryError ? `<p role="alert">${esc(this._inventoryError)}</p>` : '') + (rows || '<p class="note">No findings in this category.</p>') +
+      `<div style="display:flex;gap:8px;justify-content:center;margin-top:10px">${btn('prev','Previous',r.page === 0)}<span>Page ${r.page+1} / ${Math.max(1,Math.ceil(r.count/50))}</span>${btn('next','Next',r.page+1 >= Math.ceil(r.count/50))}</div><div style="display:flex;justify-content:center;margin-top:8px">${btn('scan','Scan again',false)}</div>`;
     return sheet('File inventory', 'data-close="1"', body);
   }
 
@@ -1333,6 +1342,7 @@ class RaspberryPiCard extends HTMLElement {
       const inv = ev.target.closest('[data-inventory]');
       if (inv && !inv.disabled) {
         if (inv.dataset.inventory === 'scan') return this._readInventory();
+        if (inv.dataset.inventory === 'category') return this._readInventory('list', 0, inv.dataset.category);
         if (inv.dataset.inventory === 'prev' || inv.dataset.inventory === 'next') return this._readInventory('list', (this._inventory?.page ?? 0) + (inv.dataset.inventory === 'prev' ? -1 : 1));
         return;
       }
@@ -1433,8 +1443,8 @@ class RaspberryPiCard extends HTMLElement {
       ? `<button type="button" class="act wide ${waiting ? 'waiting' : 'answered'}" data-sheet="files"><ha-icon icon="${waiting ? 'mdi:broom' : 'mdi:check-circle-outline'}"></ha-icon><span><b>Clean up system</b><small>${what}</small></span>${waiting ? `<i>${waiting}</i>` : ''}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`
       : `<button type="button" class="act wide ${armed ? 'armed' : ''} ${running ? 'running' : ''}" data-script="${esc(script ?? '')}" ${!script || !st || running ? 'disabled' : ''}>
         <ha-icon icon="mdi:broom"></ha-icon><span><b>Clean up system</b><small>${esc(sub)}</small></span></button>`;
-    const inv = this._inventoryAvailable() ? (this._inventory?.count && !this._inventoryBusy
-      ? `<button type="button" class="act wide" data-sheet="files"><ha-icon icon="mdi:file-search-outline"></ha-icon><span><b>Scan results</b><small>${esc(this._inventory.count)} findings · read only</small></span><ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`
+    const inv = this._inventoryAvailable() ? (this._inventoryTotal && !this._inventoryBusy
+      ? `<button type="button" class="act wide" data-sheet="files"><ha-icon icon="mdi:file-search-outline"></ha-icon><span><b>Scan results</b><small>${esc(this._inventoryTotal)} entries · read only</small></span><ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`
       : `<button type="button" class="act wide ${this._inventoryBusy ? 'running' : ''}" data-inventory="scan" ${this._inventoryBusy ? 'disabled' : ''}><ha-icon icon="mdi:file-search-outline"></ha-icon><span><b>${this._inventoryBusy ? 'Scanning…' : 'Scan files'}</b><small>${esc(this._inventoryError || (this._inventory ? 'No findings · scan again' : 'Read-only inventory'))}</small></span></button>`) : '';
     return inv + clean + this._ramButton() +
       `<div class="tile wide link" data-sheet="schedule"><ha-icon icon="mdi:calendar-clock"></ha-icon><div><span class="k">Scheduled cleanup</span><span class="v">${esc(when)}</span></div><ha-icon icon="mdi:chevron-right" style="margin-inline-start:auto;flex:none"></ha-icon></div>` +

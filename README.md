@@ -32,7 +32,7 @@ Everything is found automatically. Add the card and it works.
 **Memory tab:** RAM, disk and swap with bars, the data disk and the active boot slot.
 
 **Maintenance tab (administrators only)**
-- **Optional read-only file inventory:** appears only if the separate, administrator-checked local file maintenance integration is already installed. Scan explicitly, then view findings (no automatic scan on opening the dashboard). The card only requests inventory and pages of results; it has no file mutation controls.
+- **Optional read-only file inventory:** appears only when File inventory is selected in Maintenance and the separate, administrator-checked local file maintenance integration is already installed. The unified cleanup script also requests a read-only scan when this option is selected. Scan explicitly, then view findings (no automatic scan on opening the dashboard). The card only requests inventory and pages of results; it has no file mutation controls.
 - **Clean up system:** runs explicitly configured maintenance actions after a second confirmation tap.
 - **Free up RAM:** opens the RAM pop-up with every running app, sorted by memory, with a Stop button per app and one button that stops all the apps you chose in the editor. The row shows when it last ran.
 - **Scheduled cleanup:** add real one-time or weekly jobs in the Scheduler integration. No weekdays are selected by default; select weekdays to repeat. Start time opens a centered wheel with the configured clock format.

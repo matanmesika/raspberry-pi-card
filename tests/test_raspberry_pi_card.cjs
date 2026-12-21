@@ -528,9 +528,9 @@ test('maintenance handlers are unavailable without both admin and explicit opt-i
   }
 });
 
-test('advanced maintenance download notice is visible only for administrator opt-in', () => {
+test('advanced maintenance copy-source notice is visible only for administrator opt-in', () => {
   const editor=new (elements.get('raspberry-pi-card-editor'))();
-  for (const key of ['_extras','_applyButton','_exportButton','_copyButton','_yamlBox','_manualLink','_advancedLink','_advancedNote','_downloads','_configCopyButton','_configDownloadButton','_advancedScriptLink']) editor[key]={style:{}};
+  for (const key of ['_extras','_applyButton','_scriptCopyButton','_automationCopyButton','_yamlBox','_manualLink','_advancedLink','_advancedNote','_downloads','_configCopyButton','_advancedScriptLink']) editor[key]={style:{}};
   for(const [admin,enabled] of [[false,false],[false,true],[true,false],[true,true]]) {
     editor._hass={user:{is_admin:admin}};
     editor._config={maintenance:enabled};
@@ -540,7 +540,8 @@ test('advanced maintenance download notice is visible only for administrator opt
     assert.equal(editor._downloads.style.display,admin&&enabled?'block':'none');
     assert.equal(editor._advancedScriptLink.style.display,admin&&enabled?'block':'none');
     assert.equal(editor._configCopyButton.disabled,!(admin&&enabled));
-    assert.equal(editor._configDownloadButton.disabled,!(admin&&enabled));
+    assert.equal(editor._scriptCopyButton.disabled,!(admin&&enabled));
+    assert.equal(editor._automationCopyButton.disabled,!(admin&&enabled));
   }
 });
 
@@ -551,10 +552,12 @@ test('configuration export is safe, merge-only and read-only', () => {
   const c={maintenance:true,manual_maintenance:true,cleanup:['database','backups','file_inventory']};
   const f=get('maintenanceConfigYamlText');
   const yaml=f(h,c);
-  assert.match(yaml,/^homeassistant:\n  packages: !include_dir_named packages$/m);
+  assert.match(yaml,/^# script: !include scripts.yaml$/m);
+  assert.match(yaml,/^# automation: !include automations.yaml$/m);
+  assert.ok(yaml.split('\n').every(line=>!line.trim()||line.startsWith('#')));
   assert.match(yaml,/NOT a complete file/);
   assert.match(yaml,/Automatic setup needs no new/);
-  assert.match(yaml,/packages\/raspberry_pi_maintenance.yaml/);
+  assert.match(yaml,/Never duplicate a top-level key/);
   assert.match(yaml,/Backup retention is managed/);
   assert.match(yaml,/no integration is installed/);
   assert.doesNotMatch(yaml,/^\s*(script|automation|shell_command|local_file_maintenance):/m);
@@ -564,15 +567,40 @@ test('configuration export is safe, merge-only and read-only', () => {
   assert.match(get('ADVANCED_TOOL_URL'),/^https:\/\/github\.com\/matanmesika\/raspberry-pi-card\/blob\/[a-f0-9]{40}\/advanced-maintenance\/raspberry_pi_advanced\.py$/);
 });
 
-test('copy and download handlers reject non-admin and unselected maintenance', async () => {
+test('copy handlers reject non-admin and unselected maintenance', async () => {
   const editor=new (elements.get('raspberry-pi-card-editor'))();
   editor._render=()=>{throw Error('No handler work expected');};
   for (const [admin,enabled] of [[false,true],[true,false],[false,false]]) {
     editor._hass={user:{is_admin:admin}};
     editor._config={maintenance:enabled};
     await editor._copyMaintenance('configuration');
-    editor._downloadMaintenance('configuration');
-    await editor._copyMaintenance();
-    editor._downloadMaintenance();
+    await editor._copyMaintenance('script');
+    await editor._copyMaintenance('automation');
   }
+});
+
+test('separate clipboard snippets contain only the intended file shape and have no download handler', async () => {
+  const h={...full(),user:{is_admin:true},callApi:()=>{throw Error('no backend calls');},callWS:()=>{throw Error('no backend calls');}};
+  const c={maintenance:true,manual_maintenance:true,cleanup:['database'],alerts:false,manual_cleanup_days:['fri'],manual_cleanup_time:'03:30'};
+  const f=get('maintenanceYamlText');
+  const script=f(h,c,'script'), auto=f(h,c,'automation');
+  assert.match(script,/^raspberry_pi_cleanup:/m);
+  assert.doesNotMatch(script,/^script:|^automation:|raspberry_pi_health/m);
+  assert.match(auto,/^-\n  id: "raspberry_pi_health"/m);
+  assert.doesNotMatch(auto,/^automation:|^script:|^raspberry_pi_cleanup:/m);
+  assert.match(f(h,{...c,manual_cleanup_days:[]},'automation'),/# No automation is needed/);
+  assert.throws(()=>f({...h,user:{is_admin:false}},c,'script'),/administrator/);
+  const editor=new (elements.get('raspberry-pi-card-editor'))();
+  editor._hass=h; editor._config=c; editor._render=()=>{};
+  editor._yamlBox={style:{},focus(){},select(){}};
+  const copies=[];
+  context.navigator={clipboard:{writeText:async value=>copies.push(value)}};
+  for (const kind of ['script','automation','configuration']) await editor._copyMaintenance(kind);
+  assert.equal(copies.length,3);
+  assert.equal(copies[0],script);
+  assert.equal(copies[1],auto);
+  assert.equal(copies[2],get('maintenanceConfigYamlText')(h,c));
+  assert.equal(typeof editor._downloadMaintenance,'undefined');
+  await editor._copyMaintenance('package');
+  assert.equal(copies.length,3);
 });

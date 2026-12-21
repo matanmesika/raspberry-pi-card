@@ -372,6 +372,7 @@ const findOwn = async (hass) => (await hass.callWS({ type: 'get_states' })).find
 const setupMaintenance = async (hass, config) => {
   if (config?.manual_maintenance === true) throw new Error('Manual Maintenance: manage the script and automation in YAML.');
   if (!hass?.user?.is_admin) throw new Error('Maintenance setup requires an administrator.');
+  if (config?.maintenance !== true) throw new Error('Enable Maintenance explicitly before setup.');
   const c = { ...detectSensors(hass), ...config };
   // Who gets the messages: the ones chosen in the card (removed ones are skipped); none yet: the phone of whoever sets it up.
   if (![].concat(c.notify ?? []).filter(Boolean).length) { const p = myPhone(hass); if (p) c.notify = [p]; }
@@ -794,6 +795,8 @@ class RaspberryPiCard extends HTMLElement {
       this._inventoryEpoch = (this._inventoryEpoch || 0) + 1;
       this._inventory = undefined; this._inventoryBusy = false; this._inventoryError = ''; this._inventoryCategory = 'All'; this._inventoryTotal = 0;
       this._sheet = undefined; this._draft = undefined;
+      this._armed = this._fixArmed = this._appArmed = undefined;
+      this._problems = undefined; this._pbAt = undefined; this._apps = undefined; this._appsAt = undefined;
     }
     this._hass = hass;
     if (!this._config) return;
@@ -831,7 +834,10 @@ class RaspberryPiCard extends HTMLElement {
 
   connectedCallback() { this._tick = setInterval(() => this._hass && !document.hidden && this._render(), 30000); window.addEventListener('keydown', this._keys); }
   /** Opens a sheet; a link to the card can ask for one (…?card=raspberry-pi-card&sheet=files). */
+  _maintenanceAllowed() { return this._config?.maintenance === true && this._hass?.user?.is_admin === true; }
+
   _openSheet(sh) {
+    if (!this._maintenanceAllowed()) return;
     if (sh !== 'health' && sh !== 'files') return;
     if (sh === 'files' && (!this._inventoryAvailable() || !this._inventoryTotal)) return;
     this._sheet = sh; this._fixMsg = undefined; this._findProblems(true); this._render();
@@ -842,6 +848,7 @@ class RaspberryPiCard extends HTMLElement {
 
   /** Everything that needs a look: the Pi's own checks, leftovers, Repairs and apps in error. Refreshed at most once a minute. */
   async _findProblems(force) {
+    if (!this._maintenanceAllowed()) return;
     if (this._pbBusy) { if (force) this._pbAgain = true; return; } // a forced check waits for the running one, then runs
     if (!force && this._pbAt && Date.now() - this._pbAt < 60000) return;
     this._pbBusy = true;
@@ -872,6 +879,7 @@ class RaspberryPiCard extends HTMLElement {
 
   /** Fix buttons: first tap arms, a second tap within 4 s fixes. */
   _fixTap(kind, arg) {
+    if (!this._maintenanceAllowed()) return;
     const key = `${kind}:${arg}`;
     if (this._fixing) return;
     if (kind === 'open') { history.pushState(null, '', arg); window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } })); return; }
@@ -886,7 +894,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   async _fix(kind, arg) {
-    if (!this._hass?.user?.is_admin || ['files', 'file', 'deleted'].includes(kind)) return;
+    if (!this._maintenanceAllowed() || ['files', 'file', 'deleted'].includes(kind)) return;
     const h = this._hass;
     this._fixing = `${kind}:${arg}`; this._fixMsg = undefined; this._render();
     try {
@@ -976,7 +984,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   _schedAction(act, id) {
-    if (this._hass?.user?.is_admin !== true || this._config?.manual_maintenance === true) return;
+    if (!this._maintenanceAllowed() || this._config?.manual_maintenance === true) return;
     this._fixMsg = undefined;
     const d = this._draft, item = (this._schedules || []).find(s => s.entity_id === id);
     if (act === 'reload') return this._readOwnSchedule(true);
@@ -993,7 +1001,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   async _scheduleChange(change) {
-    if (this._saving || !this._hass?.user?.is_admin) return;
+    if (this._saving || !this._maintenanceAllowed() || this._config?.manual_maintenance === true) return;
     this._saving = true; this._render();
     try { await change(); this._draft = undefined; await this._readOwnSchedule(true); }
     catch (e) { this._fixMsg = `Saving failed: ${e?.message ?? e}`; await this._readOwnSchedule(true); }
@@ -1075,6 +1083,7 @@ class RaspberryPiCard extends HTMLElement {
 
   /** Running apps and how much memory each one uses (Supervisor). Refreshed every 15 s while the RAM pop-up is open. */
   async _loadApps(force) {
+    if (!this._maintenanceAllowed()) return;
     if (this._appsBusy || (!force && this._appsAt && Date.now() - this._appsAt < 15000)) return;
     this._appsBusy = true;
     const ws = (endpoint) => this._hass.callWS({ type: 'supervisor/api', endpoint, method: 'get' }).catch(() => undefined);
@@ -1092,7 +1101,7 @@ class RaspberryPiCard extends HTMLElement {
 
   /** Stop button: first tap arms, a second tap within 4 s stops the app. */
   async _appTap(slug) {
-    if (this._hass?.user?.is_admin !== true) return;
+    if (!this._maintenanceAllowed()) return;
     if (slug === 'all' && this._appArmed === 'all') { this._appArmed = undefined; clearTimeout(this._appTimer); return this._freeRam(); }
     if (this._appArmed !== slug) { this._appArmed = slug; clearTimeout(this._appTimer); this._appTimer = setTimeout(() => { this._appArmed = undefined; this._render(); }, 4000); return this._render(); }
     this._appArmed = undefined; this._appStopping = slug; this._fixMsg = undefined; this._render();
@@ -1134,6 +1143,7 @@ class RaspberryPiCard extends HTMLElement {
    *  system each time; no list is kept anywhere. */
   _spareApps() { const chosen = new Set(this._c?.ram_apps ?? []); return (this._apps ?? []).filter((a) => a.spare && chosen.has(a.slug)); }
   async _freeRam() {
+    if (!this._maintenanceAllowed()) return;
     if (!this._hass?.user?.is_admin) return;
     const run = this._spareApps();
     this._appStopping = 'all'; this._fixMsg = undefined; this._render();
@@ -1221,6 +1231,7 @@ class RaspberryPiCard extends HTMLElement {
 
   _sheetHtml() {
     if (this._sheet === 'software') return this._softwareHtml();
+    if (!this._maintenanceAllowed()) return '';
     if (this._sheet === 'files') return this._filesHtml();
     if (this._sheet === 'ram') return this._hass?.user?.is_admin === true ? this._ramHtml() : '';
     if (this._sheet === 'schedule') return this._hass?.user?.is_admin === true ? this._scheduleHtml() : '';
@@ -1364,8 +1375,8 @@ class RaspberryPiCard extends HTMLElement {
       if (act) return this._run(act);
       const sh = ev.target.closest('[data-sheet]')?.dataset.sheet;
       if (sh === 'health' || sh === 'files') return this._openSheet(sh);
-      if (sh === 'ram') { this._sheet = 'ram'; this._fixMsg = undefined; this._loadApps(true); return this._render(); }
-      if (sh === 'schedule') { this._sheet = 'schedule'; this._fixMsg = undefined; this._draft = undefined; this._readOwnSchedule(true); return this._render(); }
+      if (sh === 'ram' && this._maintenanceAllowed()) { this._sheet = 'ram'; this._fixMsg = undefined; this._loadApps(true); return this._render(); }
+      if (sh === 'schedule' && this._maintenanceAllowed()) { this._sheet = 'schedule'; this._fixMsg = undefined; this._draft = undefined; this._readOwnSchedule(true); return this._render(); }
       if (sh === 'software') { this._sheet = 'software'; this._fixMsg = undefined; return this._render(); }
       const path = ev.target.closest('.tile')?.dataset.path;
       if (path) { history.pushState(null, '', path); window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } })); return; }
@@ -1426,6 +1437,7 @@ class RaspberryPiCard extends HTMLElement {
 
   /** First tap arms the button, a second tap within 4 s runs the script. */
   _run(button) {
+    if (!this._maintenanceAllowed()) return;
     const script = button.dataset.script;
     if (!script || button.disabled) return;
     if (this._armed !== script) {
@@ -1442,7 +1454,7 @@ class RaspberryPiCard extends HTMLElement {
 
   /** The one cleanup button: disables leftover entities (when chosen), then runs the cleanup script. */
   async _cleanup(script) {
-    if (!this._hass?.user?.is_admin) return;
+    if (!this._maintenanceAllowed()) return;
     if (script === `script.${SETUP_IDS.script}`) {
       const current = await this._hass.callApi('GET', `config/script/config/${SETUP_IDS.script}`).catch(() => undefined);
       if ((!current && this._config?.manual_maintenance !== true) || /shell_command\.(camera_clips_cleanup|leftover_clean|tuya_local_custom_sync)/.test(JSON.stringify(current ?? {}))) {
@@ -1453,7 +1465,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   _maintenance() {
-    if (this._hass?.user?.is_admin !== true) return '';
+    if (!this._maintenanceAllowed()) return '';
     // One button does the whole cleanup; the lines under it show when it runs by itself and the alerts.
     const script = this._c.cleanup_script, st = this._s(script);
     const running = st?.state === 'on', armed = script && this._armed === script;
@@ -1487,7 +1499,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   /** Maintenance is visible only to administrators who enabled it. */
-  _sections() { return SECTIONS.filter((s) => s.id !== 'maintenance' || (this._config.maintenance && this._hass?.user?.is_admin === true)); }
+  _sections() { return SECTIONS.filter((s) => s.id !== 'maintenance' || this._maintenanceAllowed()); }
 
   _gauge(key, value, sub, warn, danger) {
     const el = this._root.querySelector(`[data-g="${key}"]`);
@@ -1706,7 +1718,17 @@ const notifyOptions = (hass) => [
   ...Object.keys(hass?.states ?? {}).filter((id) => id.startsWith('notify.')).map((id) => ({ value: id, label: hass.states[id].attributes?.friendly_name || id })),
   ...Object.keys(hass?.services?.notify ?? {}).filter((x) => !['send_message', 'persistent_notification', 'notify'].includes(x)).map((x) => ({ value: `notify.${x}`, label: `notify.${x}` })),
 ];
-const RP_LABELS = { manual_cleanup_days: 'Manual YAML schedule: days (none = off)', manual_cleanup_time: 'Manual YAML schedule: start time', time_format: 'Schedule clock format', cleanup: 'The Clean up button does (pick what you want; options for things this system has show up by themselves)', keep_backups: 'Old backups: how many to keep', cleanup_extra: 'Also run these scripts in the cleanup (your own)', alerts: 'Health alerts (only for the Pi sensors this system has)', weekly_cleanup: 'Scheduled cleanup (the days and time are set in the card: Maintenance → Scheduled cleanup)', maintenance: 'Enable Maintenance (choose the actions below, then apply)', name: 'Name (default: board name)', notify: 'Send alerts and cleanup messages to (one or more; empty: your phone, else Home Assistant notifications)', alert_temperature: 'Alert above (CPU)', alert_disk: 'Alert above (disk)', alert_ram: 'Alert above (RAM)', cleanup_days: 'Cleanup days (any days)', cleanup_time: 'Cleanup time', cleanup_script: 'Clean up system: script', section: 'Section shown first', cpu: 'CPU usage (%)', cpu_temperature: 'CPU temperature', ram: 'RAM usage (%)', load: 'CPU load', fan: 'Fan speed (optional)', power: 'Power supply (Raspberry Pi Power Supply Checker)', last_boot: 'Last boot (System Monitor; uptime)', memory_use: 'RAM used', memory_free: 'RAM free', swap: 'Swap usage (%)', disk_usage: 'Disk usage (%)', disk_use: 'Disk used', disk_free: 'Disk free', ip: 'IP address', throughput_in: 'Download rate', throughput_out: 'Upload rate', network_in: 'Data received', network_out: 'Data sent', packets_in: 'Packets in', packets_out: 'Packets out' };
+const RP_LABELS = { manual_cleanup_days: 'Manual YAML schedule: days (none = off)', manual_cleanup_time: 'Manual YAML schedule: start time', time_format: 'Schedule clock format', cleanup: 'The Clean up button does (pick what you want; options for things this system has show up by themselves)', keep_backups: 'Old backups: how many to keep', cleanup_extra: 'Also run these scripts in the cleanup (your own)', alerts: 'Health alerts (only for the Pi sensors this system has)', weekly_cleanup: 'Scheduled cleanup (the days and time are set in the card: Maintenance → Scheduled cleanup)', maintenance: 'Enable Maintenance (administrators only; optional)', name: 'Name (default: board name)', notify: 'Send alerts and cleanup messages to (one or more; empty: your phone, else Home Assistant notifications)', alert_temperature: 'Alert above (CPU)', alert_disk: 'Alert above (disk)', alert_ram: 'Alert above (RAM)', cleanup_days: 'Cleanup days (any days)', cleanup_time: 'Cleanup time', cleanup_script: 'Clean up system: script', section: 'Section shown first', cpu: 'CPU usage (%)', cpu_temperature: 'CPU temperature', ram: 'RAM usage (%)', load: 'CPU load', fan: 'Fan speed (optional)', power: 'Power supply (Raspberry Pi Power Supply Checker)', last_boot: 'Last boot (System Monitor; uptime)', memory_use: 'RAM used', memory_free: 'RAM free', swap: 'Swap usage (%)', disk_usage: 'Disk usage (%)', disk_use: 'Disk used', disk_free: 'Disk free', ip: 'IP address', throughput_in: 'Download rate', throughput_out: 'Upload rate', network_in: 'Data received', network_out: 'Data sent', packets_in: 'Packets in', packets_out: 'Packets out' };
+
+const editorSchema = (hass, config) => {
+  const admin = hass?.user?.is_admin === true;
+  const enabled = admin && config?.maintenance === true;
+  return RP_SCHEMA.filter(x => (x.name !== 'maintenance' || admin) && (!x.maintenance || enabled)).map(x => {
+    if (x.name === 'section') return { ...x, selector: { select: { mode: 'dropdown', options: SECTIONS.filter(s => s.id !== 'maintenance' || enabled).map(s => ({value:s.id,label:s.label})) } } };
+    if (x.maintenance && config?.manual_maintenance !== true) return { ...x, schema: x.schema.filter(field => !['manual_cleanup_days', 'manual_cleanup_time'].includes(field.name)) };
+    return x;
+  });
+};
 
 class RaspberryPiCardEditor extends HTMLElement {
   setConfig(config) { this._config = { ...config }; this._render(); }
@@ -1717,6 +1739,7 @@ class RaspberryPiCardEditor extends HTMLElement {
       this._form = document.createElement('ha-form');
       this._form.computeLabel = (s) => s.name === 'manual_maintenance' ? 'Manage script and automation manually (YAML)' : RP_LABELS[s.name] || s.title || s.name;
       this._form.addEventListener('value-changed', (ev) => {
+        if (this._hass?.user?.is_admin !== true) return;
         const value = { ...ev.detail.value };
         Object.keys(value).forEach((k) => { if (value[k] === '' || value[k] === undefined || value[k] === null) delete value[k]; });
         this._config = { type: this._config.type, ...value };
@@ -1766,18 +1789,19 @@ class RaspberryPiCardEditor extends HTMLElement {
     // it really changed, so the form isn't rebuilt (and a field being typed in doesn't lose focus) several times a second.
     const setIf = (key, value) => { const json = JSON.stringify(value); if (this._form[`__${key}`] !== json) { this._form[`__${key}`] = json; this._form[key] = value; } };
     this._form.hass = this._hass;
-    setIf('data', this._config.maintenance ? { time_format: '24h', alerts: true, cleanup: defaultCleanup(this._hass), keep_backups: 3, ...this._config } : { time_format: '24h', ...this._config });
+    setIf('data', this._hass?.user?.is_admin !== true ? { name: this._config.name, time_format: this._config.time_format || '24h', section: this._config.section === 'maintenance' ? 'system' : this._config.section } : this._config.maintenance === true ? { time_format: '24h', alerts: true, cleanup: defaultCleanup(this._hass), keep_backups: 3, ...this._config } : { time_format: '24h', ...this._config });
     const opts = cleanupOptions(this._hass);
-    setIf('schema', JSON.parse(JSON.stringify(RP_SCHEMA.filter((x) => !x.maintenance || this._config.maintenance).map(x => x.maintenance && !this._config.manual_maintenance ? { ...x, schema: x.schema.filter(field => !['manual_cleanup_days', 'manual_cleanup_time'].includes(field.name)) } : x)).replace('"CLEANUP_OPTIONS"', JSON.stringify(opts)).replace('"NOTIFY_OPTIONS"', JSON.stringify(notifyOptions(this._hass)))));
+    setIf('schema', JSON.parse(JSON.stringify(editorSchema(this._hass, this._config)).replace('"CLEANUP_OPTIONS"', JSON.stringify(opts)).replace('"NOTIFY_OPTIONS"', JSON.stringify(notifyOptions(this._hass)))));
     this._renderExtras();
-    if (!this._busy) this._note.textContent = this._result || (this._config.maintenance ? (this._config.manual_maintenance ? 'Choose the actions and optionally days and time, then copy or download YAML. No backend configuration is changed.' : 'Choose the cleanup steps and optional health alerts, then apply. Only the card-owned script and automation are updated. Set times in Scheduled cleanup.') : '');
+    if (this._hass?.user?.is_admin !== true) this._note.textContent = '';
+    else if (!this._busy) this._note.textContent = this._result || (this._config.maintenance ? (this._config.manual_maintenance ? 'Choose the actions and optionally days and time, then copy or download YAML. No backend configuration is changed.' : 'Choose the cleanup steps and optional health alerts, then apply. Only the card-owned script and automation are updated. Set times in Scheduled cleanup.') : '');
   }
 
   _changed() { this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: this._config }, bubbles: true, composed: true })); }
 
   _renderExtras() {
     if (!this._extras) return;
-    const canApply = !!this._hass?.user?.is_admin && (!!this._config.maintenance || !!this._config.cleanup_script);
+    const canApply = this._hass?.user?.is_admin === true && (this._config.maintenance === true || !!this._config.cleanup_script);
     this._extras.style.display = canApply ? 'block' : 'none';
     this._applyButton.disabled = !canApply || !!this._busy || this._config.manual_maintenance === true;
     this._exportButton.disabled = !canApply || !this._config.maintenance || !!this._busy;
@@ -1816,7 +1840,7 @@ class RaspberryPiCardEditor extends HTMLElement {
   }
 
   async _apply(on) {
-    if (!this._hass?.user?.is_admin || this._busy || this._config?.manual_maintenance === true) return;
+    if (!this._hass?.user?.is_admin || this._busy || this._config?.manual_maintenance === true || (on && this._config?.maintenance !== true) || (!on && !this._config?.cleanup_script)) return;
     this._busy = true;
     this._result = '';
     this._renderExtras();

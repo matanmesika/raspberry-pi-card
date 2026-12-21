@@ -530,12 +530,49 @@ test('maintenance handlers are unavailable without both admin and explicit opt-i
 
 test('advanced maintenance download notice is visible only for administrator opt-in', () => {
   const editor=new (elements.get('raspberry-pi-card-editor'))();
-  for (const key of ['_extras','_applyButton','_exportButton','_copyButton','_yamlBox','_manualLink','_advancedLink','_advancedNote']) editor[key]={style:{}};
+  for (const key of ['_extras','_applyButton','_exportButton','_copyButton','_yamlBox','_manualLink','_advancedLink','_advancedNote','_downloads','_configCopyButton','_configDownloadButton','_advancedScriptLink']) editor[key]={style:{}};
   for(const [admin,enabled] of [[false,false],[false,true],[true,false],[true,true]]) {
     editor._hass={user:{is_admin:admin}};
     editor._config={maintenance:enabled};
     editor._renderExtras();
     assert.equal(editor._advancedLink.style.display,admin&&enabled?'block':'none');
     assert.equal(editor._advancedNote.style.display,admin&&enabled?'block':'none');
+    assert.equal(editor._downloads.style.display,admin&&enabled?'block':'none');
+    assert.equal(editor._advancedScriptLink.style.display,admin&&enabled?'block':'none');
+    assert.equal(editor._configCopyButton.disabled,!(admin&&enabled));
+    assert.equal(editor._configDownloadButton.disabled,!(admin&&enabled));
+  }
+});
+
+
+test('configuration export is safe, merge-only and read-only', () => {
+  const deny=()=>{throw Error('No backend calls allowed');};
+  const h={...full(),user:{is_admin:true},callApi:deny,callWS:deny,callService:deny};
+  const c={maintenance:true,manual_maintenance:true,cleanup:['database','backups','file_inventory']};
+  const f=get('maintenanceConfigYamlText');
+  const yaml=f(h,c);
+  assert.match(yaml,/^homeassistant:\n  packages: !include_dir_named packages$/m);
+  assert.match(yaml,/NOT a complete file/);
+  assert.match(yaml,/Automatic setup needs no new/);
+  assert.match(yaml,/packages\/raspberry_pi_maintenance.yaml/);
+  assert.match(yaml,/Backup retention is managed/);
+  assert.match(yaml,/no integration is installed/);
+  assert.doesNotMatch(yaml,/^\s*(script|automation|shell_command|local_file_maintenance):/m);
+  assert.doesNotMatch(f(h,{...c,cleanup:['database']}),/Backup retention is managed|already-installed compatible/);
+  assert.throws(()=>f({...h,user:{is_admin:false}},c),/administrator/);
+  assert.throws(()=>f(h,{...c,maintenance:false}),/administrator/);
+  assert.match(get('ADVANCED_TOOL_URL'),/^https:\/\/github\.com\/matanmesika\/raspberry-pi-card\/blob\/[a-f0-9]{40}\/advanced-maintenance\/raspberry_pi_advanced\.py$/);
+});
+
+test('copy and download handlers reject non-admin and unselected maintenance', async () => {
+  const editor=new (elements.get('raspberry-pi-card-editor'))();
+  editor._render=()=>{throw Error('No handler work expected');};
+  for (const [admin,enabled] of [[false,true],[true,false],[false,false]]) {
+    editor._hass={user:{is_admin:admin}};
+    editor._config={maintenance:enabled};
+    await editor._copyMaintenance('configuration');
+    editor._downloadMaintenance('configuration');
+    await editor._copyMaintenance();
+    editor._downloadMaintenance();
   }
 });

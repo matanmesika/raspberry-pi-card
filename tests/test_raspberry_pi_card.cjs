@@ -527,3 +527,15 @@ test('maintenance handlers are unavailable without both admin and explicit opt-i
     assert.equal(card._fixArmed,undefined);
   }
 });
+
+test('advanced maintenance download notice is visible only for administrator opt-in', () => {
+  const editor=new (elements.get('raspberry-pi-card-editor'))();
+  for (const key of ['_extras','_applyButton','_exportButton','_copyButton','_yamlBox','_manualLink','_advancedLink','_advancedNote']) editor[key]={style:{}};
+  for(const [admin,enabled] of [[false,false],[false,true],[true,false],[true,true]]) {
+    editor._hass={user:{is_admin:admin}};
+    editor._config={maintenance:enabled};
+    editor._renderExtras();
+    assert.equal(editor._advancedLink.style.display,admin&&enabled?'block':'none');
+    assert.equal(editor._advancedNote.style.display,admin&&enabled?'block':'none');
+  }
+});

@@ -351,3 +351,59 @@ test('editor does not automatically apply backend writes on form changes', () =>
   assert.match(editor,/Apply maintenance setup/);
   assert.match(editor,/\!this\._hass\?\.user\?\.is_admin/);
 });
+
+test('maintenance tab is administrator-only even for a configured dashboard', () => {
+  const c = new (elements.get('raspberry-pi-card'))();
+  c._config = {maintenance:true};
+  for (const u of [undefined, {is_admin:false}]) {
+    c._hass={user:u};
+    assert.ok(!c._sections().some(s=>s.id==='maintenance'));
+    assert.equal(c._maintenance(),'');
+    assert.equal(c._filesHtml(),'');
+  }
+  c._hass={user:{is_admin:true}};
+  assert.ok(c._sections().some(s=>s.id==='maintenance'));
+});
+
+test('optional inventory is explicit, read-only, bounded and administrator-only', async () => {
+  const c = new (elements.get('raspberry-pi-card'))();
+  c._config={maintenance:true}; c._render=()=>{};
+  const calls=[];
+  c._hass={user:{is_admin:false}, services:{local_file_maintenance:{scan_files:{}}}, callWS: async msg=>{
+    calls.push(msg);return {count:51,page:msg.page,items:[{path:'<img src=x onerror=alert(1)>',why:'<unsafe>'}]};
+  }};
+  await c._readInventory(); assert.equal(calls.length,0);
+  c._hass.user.is_admin=true;
+  await c._readInventory('delete'); await c._readInventory('restore'); await c._readInventory('list',1);
+  assert.equal(calls.length,0);
+  await c._readInventory();
+  assert.equal(calls[0].action,'scan'); assert.equal(calls[0].category,'Eligible');
+  assert.match(c._filesHtml(),/&lt;img/); assert.doesNotMatch(c._filesHtml(),/<img src=x/);
+  await c._readInventory('list',1); await c._readInventory('list',2);
+  assert.equal(calls.length,2); assert.equal(calls[1].action,'list'); assert.equal(calls[1].page,1);
+  c._hass.user.is_admin=false; assert.equal(c._filesHtml(),'');
+  await c._readInventory(); assert.equal(calls.length,2);
+});
+
+test('inventory absent without separately installed service; zero results never open sheet',async()=>{
+  const c=new (elements.get('raspberry-pi-card'))();
+  c._config={maintenance:true}; c._render=()=>{};
+  let calls=0;
+  c._hass={user:{is_admin:true},services:{},callWS:async()=>{calls++;return {count:0,page:0,items:[]}}};
+  await c._readInventory(); assert.equal(calls,0);
+  c._hass.services.local_file_maintenance={scan_files:{}};
+  await c._readInventory(); assert.equal(calls,1); assert.equal(c._filesHtml(),'');
+  c._openSheet('files'); assert.equal(c._sheet,undefined);
+});
+
+test('pending scan result is discarded on administrator session change',async()=>{
+  const c=new (elements.get('raspberry-pi-card'))();
+  c._config={maintenance:true}; c._c={}; c._render=()=>{}; c._build=()=>{c._built=true};
+  c._loadInfo=()=>{}; c._readOwnSchedule=()=>{}; c._changed=()=>true;
+  let resolve;
+  c._hass={user:{id:'a',is_admin:true},states:{},services:{local_file_maintenance:{scan_files:{}}},callWS:()=>new Promise(r=>resolve=r)};
+  const pending=c._readInventory();
+  c.hass={...c._hass,user:{id:'b',is_admin:false}};
+  resolve({count:1,page:0,items:[{path:'private'}]}); await pending;
+  assert.equal(c._inventory,undefined);assert.equal(c._filesHtml(),'');
+});

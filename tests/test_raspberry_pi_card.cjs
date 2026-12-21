@@ -367,7 +367,7 @@ test('maintenance tab is administrator-only even for a configured dashboard', ()
 
 test('optional inventory is explicit, read-only, bounded and administrator-only', async () => {
   const c = new (elements.get('raspberry-pi-card'))();
-  c._config={maintenance:true}; c._render=()=>{};
+  c._config={maintenance:true,cleanup:['file_inventory']}; c._render=()=>{};
   const calls=[];
   c._hass={user:{is_admin:false}, services:{local_file_maintenance:{scan_files:{}}}, callWS: async msg=>{
     calls.push(msg);return {count:51,page:msg.page,items:[{path:'<img src=x onerror=alert(1)>',why:'<unsafe>'}]};
@@ -387,7 +387,7 @@ test('optional inventory is explicit, read-only, bounded and administrator-only'
 
 test('inventory absent without separately installed service; zero results never open sheet',async()=>{
   const c=new (elements.get('raspberry-pi-card'))();
-  c._config={maintenance:true}; c._render=()=>{};
+  c._config={maintenance:true,cleanup:['file_inventory']}; c._render=()=>{};
   let calls=0;
   c._hass={user:{is_admin:true},services:{},callWS:async()=>{calls++;return {count:0,page:0,items:[]}}};
   await c._readInventory(); assert.equal(calls,0);
@@ -398,7 +398,7 @@ test('inventory absent without separately installed service; zero results never 
 
 test('pending scan result is discarded on administrator session change',async()=>{
   const c=new (elements.get('raspberry-pi-card'))();
-  c._config={maintenance:true}; c._c={}; c._render=()=>{}; c._build=()=>{c._built=true};
+  c._config={maintenance:true,cleanup:['file_inventory']}; c._c={}; c._render=()=>{}; c._build=()=>{c._built=true};
   c._loadInfo=()=>{}; c._readOwnSchedule=()=>{}; c._changed=()=>true;
   let resolve;
   c._hass={user:{id:'a',is_admin:true},states:{},services:{local_file_maintenance:{scan_files:{}}},callWS:()=>new Promise(r=>resolve=r)};
@@ -406,4 +406,21 @@ test('pending scan result is discarded on administrator session change',async()=
   c.hass={...c._hass,user:{id:'b',is_admin:false}};
   resolve({count:1,page:0,items:[{path:'private'}]}); await pending;
   assert.equal(c._inventory,undefined);assert.equal(c._filesHtml(),'');
+});
+
+test('file inventory is an opt-in cleanup step only with the separate service', async () => {
+  const available = {...hass, user:{is_admin:true}, services:{...hass.services,local_file_maintenance:{scan_files:{}}}};
+  assert.ok(!get('cleanupOptions')(hass).some(o=>o.value==='file_inventory'));
+  assert.ok(get('cleanupOptions')(available).some(o=>o.value==='file_inventory'));
+  assert.doesNotMatch(text(get('cleanupScript')({cleanup:['file_inventory']},hass)),/local_file_maintenance/);
+  assert.doesNotMatch(text(get('cleanupScript')({cleanup:['database']},available)),/local_file_maintenance/);
+  const script = get('cleanupScript')({cleanup:['file_inventory']},available);
+  assert.equal(script.sequence.filter(x=>x.action==='local_file_maintenance.scan_files').length,1);
+  assert.doesNotMatch(text(script),/shell_command|restore_missing_tuya|delete_files/);
+  const card=new (elements.get('raspberry-pi-card'))();
+  card._hass={...available,callWS:async()=>{}};
+  card._config={maintenance:true,cleanup:[]};
+  assert.ok(!card._inventoryAvailable());
+  card._config.cleanup=['file_inventory'];
+  assert.ok(card._inventoryAvailable());
 });

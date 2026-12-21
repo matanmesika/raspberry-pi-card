@@ -172,7 +172,7 @@ test('file editor access and whole-dashboard save are absent', () => {
 test('setup never reads or writes unrelated automations', async () => {
   const calls = [];
   const h = { ...full(), user: {is_admin:true}, callApi: async (verb, url, body) => { calls.push({verb,url,body}); if (verb === 'GET') throw Error('not found'); }, callWS: async (msg) => { calls.push(msg); return { automation: ['automation.unrelated'] }; } };
-  await get('setupMaintenance')(h, {cleanup:['database','camera_clips','file_leftovers'], cleanup_schedules:[{days:['fri'],time:'03:30'}]});
+  await get('setupMaintenance')(h, {maintenance:true,cleanup:['database','camera_clips','file_leftovers'], cleanup_schedules:[{days:['fri'],time:'03:30'}]});
   assert.ok(calls.some(x=>x.verb==='POST' && x.url==='config/automation/config/raspberry_pi_health'));
   assert.ok(!calls.some(x=>x.type==='search/related' || String(x.url).includes('unrelated')));
   assert.doesNotMatch(text(calls), /shell_command|RPI_DELETE_LEFTOVERS/);
@@ -211,7 +211,7 @@ test('cleanup schedules use Scheduler with no end time and no implicit weekdays'
 test('clock is selectable, with AM/PM display only in 12h; no native input or implicit days', () => {
   const card = new (elements.get('raspberry-pi-card'))();
   card._hass = { user:{is_admin:true}, services:{scheduler:{add:{}}}, callWS(){} };
-  card._c = {maintenance:true,time_format:'12h'};
+  card._config = {maintenance:true}; card._c = {maintenance:true,time_format:'12h'};
   card._render = () => {};
   card._schedAction('add');
   assert.equal(card._draft.days.length, 0);
@@ -286,7 +286,7 @@ test('clock is flush below the active time button and follows its scroll contain
 test('schedule editor has stable full-width start-only clock and keeps all days off', () => {
   const card = new (elements.get('raspberry-pi-card'))();
   card._hass = {user:{is_admin:true},services:{scheduler:{add:{}}},callWS(){}};
-  card._c = {maintenance:true,time_format:'24h'}; card._render = () => {};
+  card._config = {maintenance:true}; card._c = {maintenance:true,time_format:'24h'}; card._render = () => {};
   card._schedAction('add');
   const closed = card._scheduleHtml();
   assert.match(closed,/data-kind="schedule-edit"/);
@@ -305,7 +305,7 @@ test('refresh of retired cleanup script only writes the owned script and never r
   const card = new (elements.get('raspberry-pi-card'))();
   const script='script.raspberry_pi_cleanup', writes=[];
   let old={description:'Made by the Raspberry Pi card',alias:'Existing alias',sequence:[{action:'shell_command.camera_clips_cleanup'}]};
-  card._c={maintenance:true,cleanup_script:script,cleanup:['database'],notify:[]};
+  card._config={maintenance:true}; card._c={maintenance:true,cleanup_script:script,cleanup:['database'],notify:[]};
   card._hass={user:{is_admin:true},states:{[script]:{state:'off'}},services:{recorder:{purge:{}}},callApi:async (verb,url,data)=>{
     assert.equal(url,'config/script/config/raspberry_pi_cleanup');
     if(verb==='POST'){writes.push(data);old=data;}return old;
@@ -325,7 +325,7 @@ test('refresh of retired cleanup script only writes the owned script and never r
 test('setup respects selected cleanup operations and can omit health automation', async () => {
   const calls=[];
   const h={...full(),user:{is_admin:true},callApi:async(verb,url,body)=>{calls.push({verb,url,body});if(verb==='GET')throw Error('not found');},callWS:async()=>{}};
-  const result=await get('setupMaintenance')(h,{cleanup:['system_log','camera_clips'],alerts:false});
+  const result=await get('setupMaintenance')(h,{maintenance:true,cleanup:['system_log','camera_clips'],alerts:false});
   const writes=calls.filter(x=>x.verb==='POST');
   assert.equal(writes.length,1);
   assert.equal(writes[0].url,'config/script/config/raspberry_pi_cleanup');
@@ -340,7 +340,7 @@ test('non-admin and ambiguous read errors cannot write maintenance configuration
   await assert.rejects(get('teardownMaintenance')(h,{}),/administrator/);
   assert.equal(calls.length,0);
   h.user.is_admin=true;
-  await assert.rejects(get('setupMaintenance')(h,{}),/Network failure/);
+  await assert.rejects(get('setupMaintenance')(h,{maintenance:true}),/Network failure/);
   assert.equal(calls.length,1);
   assert.equal(calls[0][0],'GET');
 });
@@ -377,7 +377,7 @@ test('optional inventory is explicit, read-only, bounded and administrator-only'
   await c._readInventory('delete'); await c._readInventory('restore'); await c._readInventory('list',1);
   assert.equal(calls.length,0);
   await c._readInventory();
-  assert.equal(calls[0].action,'scan'); assert.equal(calls[0].category,'Eligible');
+  assert.equal(calls[0].action,'scan'); assert.equal(calls[0].category,'All');
   assert.match(c._filesHtml(),/&lt;img/); assert.doesNotMatch(c._filesHtml(),/<img src=x/);
   await c._readInventory('list',1); await c._readInventory('list',2);
   assert.equal(calls.length,2); assert.equal(calls[1].action,'list'); assert.equal(calls[1].page,1);
@@ -423,4 +423,119 @@ test('file inventory is an opt-in cleanup step only with the separate service', 
   assert.ok(!card._inventoryAvailable());
   card._config.cleanup=['file_inventory'];
   assert.ok(card._inventoryAvailable());
+});
+
+test('manual export is read-only, administrator-only and matches the selected actions', () => {
+  const deny = () => { throw Error('Export must not contact the backend'); };
+  const h={...full(),user:{is_admin:true},callApi:deny,callWS:deny,callService:deny};
+  const c={maintenance:true,cleanup:['system_log','camera_clips'],alerts:true,notify:[]};
+  const pkg=get('maintenancePackage')(h,c);
+  assert.deepEqual(Object.keys(pkg.script),['raspberry_pi_cleanup']);
+  assert.equal(pkg.automation.length,1);
+  assert.equal(pkg.automation[0].id,'raspberry_pi_health');
+  assert.match(text(pkg),/system_log.clear/);
+  assert.doesNotMatch(text(pkg),/recorder.purge|shell_command|delete_files/);
+  assert.deepEqual(JSON.parse(get('maintenancePackageText')(h,c).split('\n').filter(x=>!x.startsWith('#')).join('\n')),JSON.parse(text(pkg)));
+  assert.equal(get('maintenancePackage')(h,{...c,alerts:false}).automation,undefined);
+  assert.throws(()=>get('maintenancePackage')({...h,user:{is_admin:false}},c),/administrator/);
+  assert.throws(()=>get('maintenancePackage')(h,{...c,maintenance:false}),/enabled Maintenance/);
+});
+
+test('inventory category switch includes protected entries and keeps total after empty filter', async () => {
+  const c = new (elements.get('raspberry-pi-card'))();
+  c._config={maintenance:true,cleanup:['file_inventory']}; c._render=()=>{};
+  const calls=[];
+  c._hass={user:{is_admin:true},services:{local_file_maintenance:{scan_files:{}}},callWS:async msg=>{
+    calls.push(msg);
+    return {count:msg.category==='Video'?0:1,page:0,items:msg.category==='Video'?[]:[{path:'/config/new.yaml',category:'Files',eligible:false,reason:'Protected'}]};
+  }};
+  await c._readInventory();
+  assert.equal(c._inventoryTotal,1);
+  assert.match(c._filesHtml(),/new.yaml/);
+  await c._readInventory('list',0,'Video');
+  assert.equal(c._inventoryTotal,1);
+  assert.match(c._filesHtml(),/No findings in this category/);
+  await c._readInventory('list',0,'All');
+  assert.equal(calls.at(-1).category,'All');
+  await c._readInventory('list',0,'Quarantine');
+  assert.equal(calls.length,3);
+});
+
+test('manual native schedule is optional and uses the same script and automation', () => {
+  const h={...full(),user:{is_admin:true}};
+  const c={maintenance:true,manual_maintenance:true,cleanup:['database'],alerts:false,manual_cleanup_days:['mon','fri','invalid'],manual_cleanup_time:'03:45:00'};
+  const pkg=get('maintenancePackage')(h,c);
+  assert.equal(pkg.automation.length,1);
+  assert.equal(pkg.automation[0].triggers.length,1);
+  assert.equal(pkg.automation[0].triggers[0].at,'03:45:00');
+  assert.deepEqual(JSON.parse(text(pkg.automation[0].triggers[0].weekday)),['mon','fri']);
+  assert.match(text(pkg.automation),/script.raspberry_pi_cleanup/);
+  assert.doesNotMatch(text(pkg),/scheduler\.|local_file_maintenance|shell_command/);
+  assert.equal(get('maintenancePackage')(h,{...c,manual_cleanup_days:[]}).automation,undefined);
+  assert.equal(get('maintenancePackage')(h,{...c,manual_cleanup_time:'25:00'}).automation,undefined);
+  assert.equal(get('maintenancePackage')(h,{...c,alerts:true}).automation.length,1);
+  const yaml=get('maintenanceYamlText')(h,c);
+  assert.match(yaml,/^script:\n  raspberry_pi_cleanup:/m);
+  assert.match(yaml,/at: "03:45:00"/);
+});
+
+test('manual mode prevents automatic configuration changes and scheduler writes', async () => {
+  const deny=()=>{throw Error('Backend write not allowed');};
+  const h={user:{is_admin:true},states:{},services:{},callApi:deny,callWS:deny,callService:deny};
+  const c={maintenance:true,manual_maintenance:true};
+  await assert.rejects(get('setupMaintenance')(h,c),/Manual Maintenance/);
+  await assert.rejects(get('teardownMaintenance')(h,c),/Manual Maintenance/);
+  const card=new (elements.get('raspberry-pi-card'))();
+  card._hass=h; card._config=c; card._c=c;
+  await card._readOwnSchedule(true);
+  await card._schedAction('add');
+  assert.equal(card._draft,undefined);
+  assert.match(card._scheduleHtml(),/Manual YAML mode/);
+});
+
+test('maintenance editor is admin opt-in; no configuration writes before explicit enabling', async () => {
+  const schema = get('editorSchema');
+  const section = s => s.find(x=>x.name==='section').selector.select.options;
+  const admin = {user:{is_admin:true}}, regular={user:{is_admin:false}};
+  assert.ok(schema(admin,{}).some(x=>x.name==='maintenance'));
+  assert.ok(!schema(admin,{}).some(x=>x.maintenance));
+  assert.ok(!section(schema(admin,{})).some(x=>x.value==='maintenance'));
+  assert.ok(schema(admin,{maintenance:true}).some(x=>x.maintenance));
+  assert.ok(section(schema(admin,{maintenance:true})).some(x=>x.value==='maintenance'));
+  assert.ok(!schema(regular,{maintenance:true,manual_maintenance:true}).some(x=>x.maintenance||x.name==='maintenance'));
+  assert.ok(!section(schema(regular,{maintenance:true})).some(x=>x.value==='maintenance'));
+  const h={...admin,callApi:()=>{throw Error('unexpected request');}};
+  await assert.rejects(get('setupMaintenance')(h,{}),/Enable Maintenance explicitly/);
+});
+
+test('maintenance handlers are unavailable without both admin and explicit opt-in', async () => {
+  const card=new (elements.get('raspberry-pi-card'))();
+  const deny=()=>{throw Error('Unexpected backend call');};
+  card._render=()=>{};
+  for (const [admin,enabled] of [[true,false],[false,true],[false,false]]) {
+    card._hass={user:{is_admin:admin},callApi:deny,callWS:deny,callService:deny};
+    card._config={maintenance:enabled}; card._c=card._config;
+    card._sheet='health';
+    assert.equal(card._sheetHtml(),'');
+    card._sheet=undefined;
+    card._openSheet('health');assert.equal(card._sheet,undefined);
+    await card._findProblems(true);
+    await card._cleanup('script.raspberry_pi_cleanup');
+    await card._fix('disable','sensor.example');
+    await card._appTap('all');
+    await card._scheduleChange(deny);
+    assert.equal(card._fixArmed,undefined);
+  }
+});
+
+test('advanced maintenance download notice is visible only for administrator opt-in', () => {
+  const editor=new (elements.get('raspberry-pi-card-editor'))();
+  for (const key of ['_extras','_applyButton','_exportButton','_copyButton','_yamlBox','_manualLink','_advancedLink','_advancedNote']) editor[key]={style:{}};
+  for(const [admin,enabled] of [[false,false],[false,true],[true,false],[true,true]]) {
+    editor._hass={user:{is_admin:admin}};
+    editor._config={maintenance:enabled};
+    editor._renderExtras();
+    assert.equal(editor._advancedLink.style.display,admin&&enabled?'block':'none');
+    assert.equal(editor._advancedNote.style.display,admin&&enabled?'block':'none');
+  }
 });

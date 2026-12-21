@@ -32,7 +32,7 @@ Everything is found automatically. Add the card and it works.
 **Memory tab:** RAM, disk and swap with bars, the data disk and the active boot slot.
 
 **Maintenance tab (administrators only)**
-- **Optional read-only file inventory:** appears only when File inventory is selected in Maintenance and the separate, administrator-checked local file maintenance integration is already installed. The unified cleanup script also requests a read-only scan when this option is selected. Scan explicitly, then view findings (no automatic scan on opening the dashboard). The card only requests inventory and pages of results; it has no file mutation controls.
+- **Optional read-only file inventory:** appears only when File inventory is selected in Maintenance and the separate, administrator-checked local file maintenance integration is already installed. The unified cleanup script also requests a read-only scan when this option is selected. Scan explicitly, then view files, folders, installations, media, videos and backups by category (no automatic scan on opening the dashboard). Protected entries are included; this report does not determine whether files are unused. The card only requests inventory and pages of results; it has no file mutation controls.
 - **Clean up system:** runs explicitly configured maintenance actions after a second confirmation tap.
 - **Free up RAM:** opens the RAM pop-up with every running app, sorted by memory, with a Stop button per app and one button that stops all the apps you chose in the editor. The row shows when it last ran.
 - **Scheduled cleanup:** add real one-time or weekly jobs in the Scheduler integration. No weekdays are selected by default; select weekdays to repeat. Start time opens a centered wheel with the configured clock format.
@@ -46,7 +46,39 @@ Everything is found automatically. Add the card and it works.
 
 ## Maintenance
 
-Administrators can enable Maintenance in the card editor, select the wanted actions and click **Apply maintenance setup**, then save the card. Editing selections alone does not create or update backend configuration. The card creates only its own cleanup script (`script.raspberry_pi_cleanup`) and, when health alerts or legacy cleanup triggers are enabled, one automation (ID `raspberry_pi_health`). It never edits unrelated automations, configuration YAML or the entire dashboard. Opening a dashboard does not install or rewrite scripts.
+Maintenance is disabled by default even for administrators. Only an administrator sees the optional Maintenance switch in the card editor; the tab, maintenance pop-ups, setup and YAML export require explicit opt-in. Administrators can enable Maintenance in the card editor, select the wanted actions and click **Apply maintenance setup**, then save the card. Editing selections alone does not create or update backend configuration. The card creates only its own cleanup script (`script.raspberry_pi_cleanup`) and, when health alerts or legacy cleanup triggers are enabled, one automation (ID `raspberry_pi_health`). It never edits unrelated automations, configuration YAML or the entire dashboard. Opening a dashboard does not install or rewrite scripts. Turning the card option off hides its controls; already installed native scripts and automations remain in Home Assistant until explicitly disabled or removed. Card-level visibility does not replace Home Assistant backend permissions.
+
+### Manual maintenance setup
+
+No additional custom integration is required for native maintenance. Administrators can enable **Manage script and automation manually (YAML)** in the card editor, choose cleanup actions, alerts, and optional weekly cleanup days/time, then use **Copy script & automation (YAML)** or **Download script & automation (YAML)**. A single script and, if alerts or scheduling are selected, a single automation are generated. Neither button writes Home Assistant configuration. The manual mode disables the automatic setup and Scheduler editing controls.
+
+- [View/copy an example YAML package](docs/manual-maintenance.yaml). The example uses database and leftover entity checks, Sunday at 03:30, and Home Assistant notifications. The editor's export reflects your own selections; no schedule is generated unless both days and a valid time are chosen.
+- Review the generated package before adding it to your configured [Home Assistant packages](https://www.home-assistant.io/docs/configuration/packages/) directory. Alternatively, copy the script and automation sections into the corresponding existing YAML configuration. Do not create duplicate IDs or replace your entire YAML files.
+- Check your configuration before restarting. Save the card with the same settings and `manual_maintenance: true`, and `cleanup_script: script.raspberry_pi_cleanup`. Changing options later requires exporting again and updating the existing script/automation yourself.
+- In manual mode, recurring cleanup uses a native time trigger rather than Scheduler. Disable any old duplicate cleanup jobs explicitly. Backup retention is a separate Home Assistant setting, which must be configured manually if selected. Existing Scheduler jobs are not exported.
+- Native maintenance does not scan arbitrary host directories, delete/restore host files, quarantine files or restore Tuya Local profiles. Older installations with a separately installed file inventory service may still explicitly request its read-only report; the card does not install or require it.
+
+Example card configuration:
+
+```yaml
+type: custom:raspberry-pi-card
+maintenance: true
+manual_maintenance: true
+cleanup_script: script.raspberry_pi_cleanup
+cleanup:
+  - database
+  - leftovers
+alerts: false
+notify:
+  - persistent_notification
+manual_cleanup_days:
+  - sun
+manual_cleanup_time: "03:30"
+```
+
+### Advanced file maintenance (optional separate download)
+
+[Download the standalone administrator terminal tool and read its instructions](https://github.com/matanmesika/raspberry-pi-card/tree/advanced-maintenance-tools/advanced-maintenance). This separate preview branch is not included in the dashboard card's HACS distribution. It provides read-only file inventory, scoped media quarantine, restoration, permanent deletion and configurable retention, and backup/restoration of missing custom Tuya Local profiles. These are manual terminal operations; the card neither installs nor executes the tool, and its native YAML export does not include privileged shell commands. Retention and automatic missing-profile restoration require a separately configured trusted host scheduler. This approach still requires real HAOS validation and reviewer feedback.
 
 ### Cleanup options
 
@@ -86,7 +118,7 @@ Limits are set in the editor (defaults: CPU 75 °C, disk 85 %, RAM 90 %).
 - Home Assistant on a Raspberry Pi 4 or 5. Home Assistant OS (or Supervised) gives everything; on other installs the parts that need the Supervisor (apps, updates, board info) are hidden.
 - The **[System Monitor](https://www.home-assistant.io/integrations/systemmonitor/)** integration for the gauges and tabs. For the uptime tile, enable its **Last boot** sensor (it is off by default); without it the card uses the Supervisor's boot time.
 - Optional: **[Raspberry Pi Power Supply Checker](https://www.home-assistant.io/integrations/rpi_power/)** for the power pill and the under-voltage alerts.
-- Maintenance setup needs an admin user. Scheduled cleanup also requires the [Scheduler integration](https://github.com/nielsfaber/scheduler-component).
+- Maintenance setup needs an admin user. Interactive Scheduler-based jobs optionally use the [Scheduler integration](https://github.com/nielsfaber/scheduler-component); manual YAML mode supports native recurring time triggers without it.
 
 ## Installation
 
@@ -128,7 +160,9 @@ The sensors are found automatically from System Monitor and the Power Supply Che
 | --- | --- | --- |
 | `name` | board name | Title in the header. |
 | `section` | `system` | Tab shown first: `system`, `network`, `memory` or `maintenance`. |
-| `maintenance` | `false` | Creates the cleanup script and the automation (see above). |
+| `maintenance` | `false` | Enables maintenance controls for administrators; explicit setup or manual YAML installation is required. |
+| `manual_maintenance` | `false` | Manage the generated script and automation manually, without automatic setup or Scheduler. |
+| `manual_cleanup_days` / `manual_cleanup_time` | — | Optional native recurring cleanup days and time in manual YAML mode. |
 | `cleanup` | `[database, leftovers]` | Supported options: `database`, `leftovers`, `backups`, `system_log`. |
 | `keep_backups` | `3` | Automatic backups to keep (with `backups`). |
 | `ram_apps` | `[]` | Explicit list of app slugs eligible for bulk Free up RAM. |
@@ -166,3 +200,5 @@ This is an unofficial project, not affiliated with Raspberry Pi Ltd. Raspberry P
 **התקנה:** חפשו Raspberry Pi Card ב-HACS והורידו את הכרטיס. אם לא נמצא, הוסיפו את הריפוזיטורי כ-Custom repository מסוג Dashboard. לאחר ההתקנה רעננו את הדפדפן.
 
 **הגדרה:** `type: custom:raspberry-pi-card`. הכרטיס מוצא לבד את החיישנים. בעורך מפעילים Maintenance, מסמנים מה הניקוי עושה, בוחרים לאן נשלחות ההתראות ואילו אפליקציות Free up RAM עוצר. לוחצים Apply maintenance setup ושומרים את הכרטיס. נוצר סקריפט תחזוקה אחד, ואוטומציה אחת אם נבחרו התראות או קיימים טריגרים קודמים של הכרטיס. הכרטיס לא משנה את configuration.yaml ואינו מוחק קבצים או משחזר קונפיגים.
+
+**התקנה ידנית ללא אינטגרציה נוספת:** בעורך הכרטיס בוחרים Manage script and automation manually (YAML), מסמנים פעולות והתראות, ובוחרים ימים ושעה אם רוצים תזמון. Copy script & automation (YAML) מעתיק את הקוד ו-Download שומר קובץ. [דוגמת YAML](docs/manual-maintenance.yaml). אין סריקת מערכת קבצים, מחיקת קבצים או שחזור Tuya במצב העצמאי.

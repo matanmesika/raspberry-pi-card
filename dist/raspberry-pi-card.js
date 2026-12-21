@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '2.1.3';
+const CARD_VERSION = '2.1.4';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -374,7 +374,7 @@ const setupMaintenance = async (hass, config) => {
   const c = { ...detectSensors(hass), ...config };
   // Who gets the messages: the ones chosen in the card (removed ones are skipped); none yet: the phone of whoever sets it up.
   if (![].concat(c.notify ?? []).filter(Boolean).length) { const p = myPhone(hass); if (p) c.notify = [p]; }
-  c.cleanup = (Array.isArray(c.cleanup) ? c.cleanup : defaultCleanup(hass)).filter((k) => CLEANUP.some((o) => o.value === k));
+  c.cleanup = (Array.isArray(c.cleanup) ? c.cleanup : defaultCleanup(hass)).filter((k) => CLEANUP.some((o) => o.value === k && (!o.needs || o.needs(hass))));
   const out = { ...config, cleanup: c.cleanup, ...(c.notify ? { notify: c.notify } : {}) };
   // Check the ownership marker before changing a pre-existing script or automation.
   const scriptUrl = `config/script/config/${SETUP_IDS.script}`;
@@ -439,23 +439,25 @@ const SECTIONS = [
   { id: 'maintenance', label: 'Maintenance', icon: 'mdi:broom' },
 ];
 /** What the cleanup can do. The last ones show only on a system that has them (found automatically). */
+const inventoryService = (hass) => !!hass?.services?.local_file_maintenance?.scan_files;
 const CLEANUP = [
   // For every system.
   { value: 'database', short: 'Database', label: 'System · Compact the database (history beyond the recorder retention)' },
   { value: 'leftovers', short: 'Leftover entities', label: 'System · Leftover entities: report entities their integration no longer provides (nothing is deleted)' },
+  { value: 'file_inventory', short: 'File inventory', label: 'Files · Read-only scan (requires local file maintenance integration)', needs: inventoryService },
   { value: 'backups', short: 'Backups', label: 'System · Old backups: keep only the newest automatic backups' },
   { value: 'system_log', short: 'Log', label: 'System · Clear the system log' },
 ];
 const cleanupOptions = (hass) => CLEANUP.filter((o) => !o.needs || o.needs(hass)).map(({ value, label }) => ({ value, label }));
 const DEFAULT_CLEANUP = ['database', 'leftovers'];
-/** What a new setup starts with: the basics, plus putting back the Tuya Local configs when this system has them. */
+/** New setups start with the basic native cleanup actions. */
 const defaultCleanup = () => [...DEFAULT_CLEANUP];
 /** Leftovers: restored entities ("not provided") whose integration is loaded but no longer has them.
  *  MQTT is left out: its entities come back by themselves once the device publishes again. */
 const LEFTOVER_TEMPLATE = "{% set ns = namespace(l=[]) %}{% for s in states if s.attributes.restored is defined and s.attributes.restored %}{% set e = config_entry_id(s.entity_id) %}{% if e and (config_entry_attr(e, 'state') | string) in ['loaded', 'ConfigEntryState.LOADED'] and config_entry_attr(e, 'domain') != 'mqtt' %}{% set ns.l = ns.l + [s.entity_id] %}{% endif %}{% endfor %}{{ ns.l }}";
 /** Summary uses only supported cleanup actions. */
 const doneMessage = (c, hass, want) => {
-  const labels = { database: 'Database: compacted', system_log: 'Log: cleared', backups: 'Backup retention configured', leftovers: 'Leftover entities: reviewed' };
+  const labels = { database: 'Database: compacted', system_log: 'Log: cleared', backups: 'Backup retention configured', leftovers: 'Leftover entities: reviewed', file_inventory: 'File inventory: scan requested' };
   return sendTo(c, hass, '⚙️ System Notification', 'The system cleanup finished.\n' + [...want].map(k => labels[k]).filter(Boolean).join(' · '), 'raspberry_pi_cleanup');
 };
 /** The cleanup script the card writes from the chosen options. */
@@ -472,7 +474,7 @@ const cleanupScript = (c, hass) => {
   const want = new Set((Array.isArray(c.cleanup) ? c.cleanup : DEFAULT_CLEANUP).filter((k) => {
     if (k === 'database') return can('recorder.purge');
     if (k === 'system_log') return can('system_log.clear');
-    return CLEANUP.some(o => o.value === k);
+    return CLEANUP.some(o => o.value === k && (!o.needs || o.needs(hass)));
   }));
   const seq = [];
   // Free up RAM (only: ram): the card works out the apps each time from what is running on the system (every app that
@@ -491,12 +493,13 @@ const cleanupScript = (c, hass) => {
   // The full cleanup: one message when it starts and one when it ends (same phone tag, so the end replaces the start),
   // with what every step did. The steps send nothing of their own.
   const extras = (Array.isArray(c.cleanup_extra) ? c.cleanup_extra : []).filter((id) => !hass || hass.states?.[id]);
-  const STEP_NAMES = { database: 'Database', system_log: 'System log', leftovers: 'Leftover entities', backups: 'Old backups' };
+  const STEP_NAMES = { database: 'Database', system_log: 'System log', leftovers: 'Leftover entities', backups: 'Old backups', file_inventory: 'Read-only file inventory' };
   const steps = [...want].map((k) => STEP_NAMES[k]).filter(Boolean).concat(extras.length ? ['Your scripts'] : []);
   if (steps.length) seq.push({ alias: 'Start: what this cleanup will do, and a clean slate for the summary',
     variables: { videos: 0, r: { tuya: [], entries: [], devices: [], errors: [] }, found: { count: 0, report: 0, mb: 0, failed: false }, cleaned: { count: 0, errors: 0, message: '' }, leftovers: [] } },
   say(`The system cleanup started.\nSteps: ${steps.join(' · ')}`));
   if (want.has('database')) seq.push({ alias: 'Compact the database', action: 'recorder.purge', data: { repack: true, apply_filter: true }, continue_on_error: true });
+  if (want.has('file_inventory')) seq.push({ alias: 'Read-only file inventory', action: 'local_file_maintenance.scan_files', continue_on_error: true });
   if (want.has('system_log')) seq.push({ alias: 'Clear the system log', action: 'system_log.clear', continue_on_error: true });
   extras.forEach((id) => seq.push({ alias: `Run ${id}`, action: 'script.turn_on', target: { entity_id: id }, continue_on_error: true }));
   if (want.has('leftovers')) {
@@ -733,6 +736,13 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   set hass(hass) {
+    const previous = this._hass?.user;
+    if (this._hass && (previous?.id !== hass.user?.id || !!previous?.is_admin !== !!hass.user?.is_admin)) {
+      this._built = false;
+      this._inventoryEpoch = (this._inventoryEpoch || 0) + 1;
+      this._inventory = undefined; this._inventoryBusy = false; this._inventoryError = '';
+      this._sheet = undefined; this._draft = undefined;
+    }
     this._hass = hass;
     if (!this._config) return;
     if (!this._detected && hass.entities) {
@@ -771,6 +781,7 @@ class RaspberryPiCard extends HTMLElement {
   /** Opens a sheet; a link to the card can ask for one (…?card=raspberry-pi-card&sheet=files). */
   _openSheet(sh) {
     if (sh !== 'health' && sh !== 'files') return;
+    if (sh === 'files' && (!this._inventoryAvailable() || !this._inventory?.count)) return;
     this._sheet = sh; this._fixMsg = undefined; this._findProblems(true); this._render();
   }
 
@@ -909,6 +920,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   _schedAction(act, id) {
+    if (this._hass?.user?.is_admin !== true) return;
     this._fixMsg = undefined;
     const d = this._draft, item = (this._schedules || []).find(s => s.entity_id === id);
     if (act === 'reload') return this._readOwnSchedule(true);
@@ -1022,6 +1034,7 @@ class RaspberryPiCard extends HTMLElement {
 
   /** Stop button: first tap arms, a second tap within 4 s stops the app. */
   async _appTap(slug) {
+    if (this._hass?.user?.is_admin !== true) return;
     if (slug === 'all' && this._appArmed === 'all') { this._appArmed = undefined; clearTimeout(this._appTimer); return this._freeRam(); }
     if (this._appArmed !== slug) { this._appArmed = slug; clearTimeout(this._appTimer); this._appTimer = setTimeout(() => { this._appArmed = undefined; this._render(); }, 4000); return this._render(); }
     this._appArmed = undefined; this._appStopping = slug; this._fixMsg = undefined; this._render();
@@ -1125,6 +1138,7 @@ class RaspberryPiCard extends HTMLElement {
 
   /** Check for updates (the Supervisor's own check plus every update entity), or Install: first tap arms, a second tap within 4 s installs. */
   async _updTap(id) {
+    if (this._hass?.user?.is_admin !== true) return;
     const h = this._hass;
     if (id === 'check') {
       this._updRun = 'check'; this._fixMsg = undefined; this._render();
@@ -1150,8 +1164,8 @@ class RaspberryPiCard extends HTMLElement {
   _sheetHtml() {
     if (this._sheet === 'software') return this._softwareHtml();
     if (this._sheet === 'files') return this._filesHtml();
-    if (this._sheet === 'ram') return this._ramHtml();
-    if (this._sheet === 'schedule') return this._scheduleHtml();
+    if (this._sheet === 'ram') return this._hass?.user?.is_admin === true ? this._ramHtml() : '';
+    if (this._sheet === 'schedule') return this._hass?.user?.is_admin === true ? this._scheduleHtml() : '';
     if (this._sheet !== 'health') return '';
     const checks = this._checks(), probs = this._problems;
     const btn = (f) => { if (!f) return ''; const key = `${f.kind}:${f.arg}`, busy = this._fixing === key, armed = this._fixArmed === key;
@@ -1166,7 +1180,42 @@ class RaspberryPiCard extends HTMLElement {
     return sheet('Health alerts', 'data-close="1"', body);
   }
 
-  _filesHtml() { return sheet('File maintenance', 'data-close="1"', '<p class="note">File cleanup is no longer performed by this card.</p>'); }
+  _inventoryAvailable() {
+    return this._config?.maintenance === true && this._config?.cleanup?.includes('file_inventory') && this._hass?.user?.is_admin === true &&
+      inventoryService(this._hass) && typeof this._hass.callWS === 'function';
+  }
+
+  /** Only fixed, read-only commands on the separately installed, administrator-checked integration. */
+  async _readInventory(action = 'scan', page = 0) {
+    if (!this._inventoryAvailable() || this._inventoryBusy || !['scan', 'list'].includes(action)) return;
+    if (action === 'list' && (!this._inventory?.count || !Number.isInteger(page) || page < 0 || page >= Math.ceil(this._inventory.count / 50))) return;
+    if (action === 'scan') this._inventory = undefined;
+    const epoch = this._inventoryEpoch || 0;
+    this._inventoryBusy = true; this._inventoryError = ''; this._render();
+    try {
+      const report = await this._hass.callWS({type:'local_file_maintenance/manage', action, category:'Eligible', page:action === 'scan' ? 0 : page});
+      if ((this._inventoryEpoch || 0) !== epoch || !this._inventoryAvailable()) return;
+      if (!report || !Number.isSafeInteger(report.count) || report.count < 0 || !Number.isSafeInteger(report.page) || !Array.isArray(report.items)) throw Error('Invalid inventory response');
+      this._inventory = report;
+      if (!report.count && this._sheet === 'files') this._sheet = undefined;
+    } catch (e) {
+      if ((this._inventoryEpoch || 0) === epoch && this._inventoryAvailable()) this._inventoryError = 'Inventory unavailable: ' + (e?.message || String(e));
+    } finally {
+      if ((this._inventoryEpoch || 0) === epoch) { this._inventoryBusy = false; this._render(); }
+    }
+  }
+
+  _filesHtml() {
+    if (!this._inventoryAvailable()) return '';
+    const r = this._inventory;
+    if (!r?.count) return '';
+    const rows = r.items.map(x => `<div class="tile"><ha-icon icon="mdi:file-outline"></ha-icon><div><span class="v">${esc(x.path ?? x.name ?? x.id)}</span><span class="k">${esc(x.reason ?? x.why ?? x.category ?? '')}</span></div></div>`).join('');
+    const btn = (act, label, disabled) => `<button type="button" data-inventory="${act}" ${disabled || this._inventoryBusy ? 'disabled' : ''}>${label}</button>`;
+    const body = '<p class="note">Read-only report from your separately installed integration. No files are moved, modified or deleted.</p>' +
+      (this._inventoryError ? `<p role="alert">${esc(this._inventoryError)}</p>` : '') + rows +
+      `<div style="display:flex;gap:8px;justify-content:center;margin-top:10px">${btn('prev','Previous',r.page === 0)}<span>Page ${r.page+1} / ${Math.ceil(r.count/50)}</span>${btn('next','Next',r.page+1 >= Math.ceil(r.count/50))}</div><div style="display:flex;justify-content:center;margin-top:8px">${btn('scan','Scan again',false)}</div>`;
+    return sheet('File inventory', 'data-close="1"', body);
+  }
 
   _s(id) { return id ? this._hass?.states[id] : undefined; }
 
@@ -1242,6 +1291,7 @@ class RaspberryPiCard extends HTMLElement {
     });
     root.querySelector('.rows').addEventListener('scroll', (ev) => { const r = ev.currentTarget; r.classList.toggle('end', r.scrollTop + r.clientHeight >= r.scrollHeight - 4); }, { passive: true });
     root.querySelector('.rows').addEventListener('click', (ev) => {
+      if (ev.target.closest('[data-inventory="scan"]')) return this._readInventory();
       if (ev.target.closest('[data-sheet="files"]')) return this._openSheet('files');
       const act = ev.target.closest('.act');
       if (act) return this._run(act);
@@ -1256,6 +1306,12 @@ class RaspberryPiCard extends HTMLElement {
     });
     root.querySelector('.sheet-host').addEventListener('click', (ev) => {
       if (ev.target.closest('[data-close]')) { this._sheet = undefined; this._fixMsg = undefined; this._draft = undefined; return this._render(); }
+      const inv = ev.target.closest('[data-inventory]');
+      if (inv && !inv.disabled) {
+        if (inv.dataset.inventory === 'scan') return this._readInventory();
+        if (inv.dataset.inventory === 'prev' || inv.dataset.inventory === 'next') return this._readInventory('list', (this._inventory?.page ?? 0) + (inv.dataset.inventory === 'prev' ? -1 : 1));
+        return;
+      }
       const app = ev.target.closest('[data-app]');
       if (app && !app.disabled) return this._appTap(app.dataset.app);
       const up = ev.target.closest('[data-upd]');
@@ -1329,6 +1385,7 @@ class RaspberryPiCard extends HTMLElement {
   }
 
   _maintenance() {
+    if (this._hass?.user?.is_admin !== true) return '';
     // One button does the whole cleanup; the lines under it show when it runs by itself and the alerts.
     const script = this._c.cleanup_script, st = this._s(script);
     const running = st?.state === 'on', armed = script && this._armed === script;
@@ -1352,13 +1409,16 @@ class RaspberryPiCard extends HTMLElement {
       ? `<button type="button" class="act wide ${waiting ? 'waiting' : 'answered'}" data-sheet="files"><ha-icon icon="${waiting ? 'mdi:broom' : 'mdi:check-circle-outline'}"></ha-icon><span><b>Clean up system</b><small>${what}</small></span>${waiting ? `<i>${waiting}</i>` : ''}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`
       : `<button type="button" class="act wide ${armed ? 'armed' : ''} ${running ? 'running' : ''}" data-script="${esc(script ?? '')}" ${!script || !st || running ? 'disabled' : ''}>
         <ha-icon icon="mdi:broom"></ha-icon><span><b>Clean up system</b><small>${esc(sub)}</small></span></button>`;
-    return clean + this._ramButton() +
+    const inv = this._inventoryAvailable() ? (this._inventory?.count && !this._inventoryBusy
+      ? `<button type="button" class="act wide" data-sheet="files"><ha-icon icon="mdi:file-search-outline"></ha-icon><span><b>Scan results</b><small>${esc(this._inventory.count)} findings · read only</small></span><ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`
+      : `<button type="button" class="act wide ${this._inventoryBusy ? 'running' : ''}" data-inventory="scan" ${this._inventoryBusy ? 'disabled' : ''}><ha-icon icon="mdi:file-search-outline"></ha-icon><span><b>${this._inventoryBusy ? 'Scanning…' : 'Scan files'}</b><small>${esc(this._inventoryError || (this._inventory ? 'No findings · scan again' : 'Read-only inventory'))}</small></span></button>`) : '';
+    return inv + clean + this._ramButton() +
       `<div class="tile wide link" data-sheet="schedule"><ha-icon icon="mdi:calendar-clock"></ha-icon><div><span class="k">Scheduled cleanup</span><span class="v">${esc(when)}</span></div><ha-icon icon="mdi:chevron-right" style="margin-inline-start:auto;flex:none"></ha-icon></div>` +
       `<div class="tile wide link ${worst}" data-sheet="health"><ha-icon icon="${found.length ? 'mdi:bell-alert-outline' : 'mdi:bell-check-outline'}"></ha-icon><div><span class="k">Health alerts</span><span class="v">${esc(health)}</span></div><ha-icon icon="mdi:chevron-right" style="margin-inline-start:auto;flex:none"></ha-icon></div>`;
   }
 
-  /** Tabs: Maintenance only when it's turned on in the card editor. */
-  _sections() { return SECTIONS.filter((s) => s.id !== 'maintenance' || this._config.maintenance); }
+  /** Maintenance is visible only to administrators who enabled it. */
+  _sections() { return SECTIONS.filter((s) => s.id !== 'maintenance' || (this._config.maintenance && this._hass?.user?.is_admin === true)); }
 
   _gauge(key, value, sub, warn, danger) {
     const el = this._root.querySelector(`[data-g="${key}"]`);

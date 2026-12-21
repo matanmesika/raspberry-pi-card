@@ -460,3 +460,35 @@ test('inventory category switch includes protected entries and keeps total after
   await c._readInventory('list',0,'Quarantine');
   assert.equal(calls.length,3);
 });
+
+test('manual native schedule is optional and uses the same script and automation', () => {
+  const h={...full(),user:{is_admin:true}};
+  const c={maintenance:true,manual_maintenance:true,cleanup:['database'],alerts:false,manual_cleanup_days:['mon','fri','invalid'],manual_cleanup_time:'03:45:00'};
+  const pkg=get('maintenancePackage')(h,c);
+  assert.equal(pkg.automation.length,1);
+  assert.equal(pkg.automation[0].triggers.length,1);
+  assert.equal(pkg.automation[0].triggers[0].at,'03:45:00');
+  assert.deepEqual(JSON.parse(text(pkg.automation[0].triggers[0].weekday)),['mon','fri']);
+  assert.match(text(pkg.automation),/script.raspberry_pi_cleanup/);
+  assert.doesNotMatch(text(pkg),/scheduler\.|local_file_maintenance|shell_command/);
+  assert.equal(get('maintenancePackage')(h,{...c,manual_cleanup_days:[]}).automation,undefined);
+  assert.equal(get('maintenancePackage')(h,{...c,manual_cleanup_time:'25:00'}).automation,undefined);
+  assert.equal(get('maintenancePackage')(h,{...c,alerts:true}).automation.length,1);
+  const yaml=get('maintenanceYamlText')(h,c);
+  assert.match(yaml,/^script:\n  raspberry_pi_cleanup:/m);
+  assert.match(yaml,/at: "03:45:00"/);
+});
+
+test('manual mode prevents automatic configuration changes and scheduler writes', async () => {
+  const deny=()=>{throw Error('Backend write not allowed');};
+  const h={user:{is_admin:true},states:{},services:{},callApi:deny,callWS:deny,callService:deny};
+  const c={maintenance:true,manual_maintenance:true};
+  await assert.rejects(get('setupMaintenance')(h,c),/Manual Maintenance/);
+  await assert.rejects(get('teardownMaintenance')(h,c),/Manual Maintenance/);
+  const card=new (elements.get('raspberry-pi-card'))();
+  card._hass=h; card._config=c; card._c=c;
+  await card._readOwnSchedule(true);
+  await card._schedAction('add');
+  assert.equal(card._draft,undefined);
+  assert.match(card._scheduleHtml(),/Manual YAML mode/);
+});

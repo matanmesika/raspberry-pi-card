@@ -377,7 +377,7 @@ test('optional inventory is explicit, read-only, bounded and administrator-only'
   await c._readInventory('delete'); await c._readInventory('restore'); await c._readInventory('list',1);
   assert.equal(calls.length,0);
   await c._readInventory();
-  assert.equal(calls[0].action,'scan'); assert.equal(calls[0].category,'Eligible');
+  assert.equal(calls[0].action,'scan'); assert.equal(calls[0].category,'All');
   assert.match(c._filesHtml(),/&lt;img/); assert.doesNotMatch(c._filesHtml(),/<img src=x/);
   await c._readInventory('list',1); await c._readInventory('list',2);
   assert.equal(calls.length,2); assert.equal(calls[1].action,'list'); assert.equal(calls[1].page,1);
@@ -439,4 +439,24 @@ test('manual export is read-only, administrator-only and matches the selected ac
   assert.equal(get('maintenancePackage')(h,{...c,alerts:false}).automation,undefined);
   assert.throws(()=>get('maintenancePackage')({...h,user:{is_admin:false}},c),/administrator/);
   assert.throws(()=>get('maintenancePackage')(h,{...c,maintenance:false}),/enabled Maintenance/);
+});
+
+test('inventory category switch includes protected entries and keeps total after empty filter', async () => {
+  const c = new (elements.get('raspberry-pi-card'))();
+  c._config={maintenance:true,cleanup:['file_inventory']}; c._render=()=>{};
+  const calls=[];
+  c._hass={user:{is_admin:true},services:{local_file_maintenance:{scan_files:{}}},callWS:async msg=>{
+    calls.push(msg);
+    return {count:msg.category==='Video'?0:1,page:0,items:msg.category==='Video'?[]:[{path:'/config/new.yaml',category:'Files',eligible:false,reason:'Protected'}]};
+  }};
+  await c._readInventory();
+  assert.equal(c._inventoryTotal,1);
+  assert.match(c._filesHtml(),/new.yaml/);
+  await c._readInventory('list',0,'Video');
+  assert.equal(c._inventoryTotal,1);
+  assert.match(c._filesHtml(),/No findings in this category/);
+  await c._readInventory('list',0,'All');
+  assert.equal(calls.at(-1).category,'All');
+  await c._readInventory('list',0,'Quarantine');
+  assert.equal(calls.length,3);
 });

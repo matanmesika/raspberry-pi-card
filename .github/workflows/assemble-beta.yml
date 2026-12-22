@@ -10,42 +10,44 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: beta-2.2.0
-      - name: Build 4-button beta from v2.1.9
+      - name: Build beta from v2.1.8 (schedules + 4 buttons)
         run: |
           set -euo pipefail
           curl -fsSL -o dist/raspberry-pi-card.js \
-            "https://github.com/matanmesika/raspberry-pi-card/releases/download/v2.1.9/raspberry-pi-card.js"
+            "https://github.com/matanmesika/raspberry-pi-card/releases/download/v2.1.8/raspberry-pi-card.js"
           python3 << 'PY'
           from pathlib import Path
           p = Path('dist/raspberry-pi-card.js')
           t = p.read_text()
-          t = t.replace("const CARD_VERSION = '2.1.9'", "const CARD_VERSION = '2.2.0-beta.1'")
-          old = "return inv + clean + advancedRows + (this._inventoryError && advancedRows ? `<p role=\"alert\">${esc(this._inventoryError)}</p>`:'') + this._ramButton() +"
-          new = "return clean + this._ramButton() +"
-          if old not in t:
-              # try alternate quote forms
-              old2 = "return inv + clean + advancedRows + (this._inventoryError && advancedRows ? `<p role=\"alert\">${esc(this._inventoryError)}</p>`:'') + this._ramButton() +"
-              print('OLD not found, searching...')
-              i = t.find('return inv + clean')
-              print('at', i, repr(t[i:i+200]) if i>=0 else None)
-              raise SystemExit('pattern not found')
-          t = t.replace(old, new, 1)
-          # reinforce setupMaintenance disabled message
-          t = t.replace(
-              "Manual Maintenance: copy and merge the YAML snippets.",
-              "Beta 2.2.0: the card does not create or update scripts, automations or configuration. UI only.",
-          )
+          t = t.replace("const CARD_VERSION = '2.1.8'", "const CARD_VERSION = '2.2.0-beta.1'")
+          # 4 maintenance rows only: drop Scan files inventory row
+          old_ret = 'return inv + clean + this._ramButton() +'
+          new_ret = 'return clean + this._ramButton() +'
+          if old_ret not in t:
+              raise SystemExit('maintenance return pattern not found')
+          t = t.replace(old_ret, new_ret, 1)
+          # UI-only: do not create/update scripts or automations from the card
+          needle = 'const setupMaintenance = async (hass, config) => {'
+          insert = "const setupMaintenance = async (hass, config) => {\n  throw new Error('Beta 2.2.0: the card does not create or update scripts, automations or configuration. UI only.');"
+          if needle not in t:
+              raise SystemExit('setupMaintenance not found')
+          # Avoid double-insert
+          if 'Beta 2.2.0: the card does not create' not in t:
+              t = t.replace(needle, insert, 1)
           p.write_text(t)
           assert "const CARD_VERSION = '2.2.0-beta.1'" in t
-          assert 'return inv + clean + advancedRows' not in t
-          print('patched OK', p.stat().st_size)
+          assert 'return inv + clean + this._ramButton()' not in t
+          assert 'return clean + this._ramButton()' in t
+          print('OK', p.stat().st_size)
           PY
           node --check dist/raspberry-pi-card.js
           grep -o "CARD_VERSION = '[^']*'" dist/raspberry-pi-card.js | head -1
+          grep -c 'New schedule' dist/raspberry-pi-card.js
+          grep -c 'schedulerAvailable' dist/raspberry-pi-card.js
       - name: Commit
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add dist/raspberry-pi-card.js
-          git commit -m "beta 2.2.0-beta.1: only Clean up, Free RAM, Scheduled cleanup, Health alerts"
+          git commit -m "beta 2.2.0-beta.1: v2.1.8 schedules (Scheduler UI) + 4 maintenance buttons only"
           git push origin HEAD:beta-2.2.0

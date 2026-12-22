@@ -27,16 +27,28 @@ new_val = """async _validateScheduleScript() {
     if (!script || !h.states[script]) throw new Error('Set cleanup_script to an existing script entity (e.g. script.raspberry_pi_cleanup).');
     return script;
   }"""
-m = re.search(
-    r'async _validateScheduleScript\(\) \{[\s\S]*?\n  \}\n\n  async _legacyScheduleConfig',
-    t,
-)
+m = re.search(r'async _validateScheduleScript\(\) \{[\s\S]*?\n  \}\n\n  async _legacyScheduleConfig', t)
 if not m:
     raise SystemExit('validateScheduleScript block not found')
-t = t[: m.start()] + new_val + '\n\n  async _legacyScheduleConfig' + t[m.end() - len('async _legacyScheduleConfig') :]
+t = t[: m.start()] + new_val + '\n\n  async _legacyScheduleConfig' + t[m.end() :]
+# m.end() already points after '...Config' so we must not re-add the name incorrectly
+# Fix: m includes trailing 'async _legacyScheduleConfig' without '()'
+# Use group replacement properly:
+m2 = re.search(
+    r'(async _validateScheduleScript\(\) \{[\s\S]*?\n  \}\n\n)(async _legacyScheduleConfig)',
+    t if False else p.read_text() if False else t,
+)
+# Re-read original approach: replace whole match
+t = p.read_text() if False else t  # keep current t which may be broken; rebuild from file
+# Start clean from disk download state is done by workflow; rebuild string from scratch logic:
+
+# Safer: re-run from current file content variable before broken splice
+# Actually re-download path is external; fix the broken line if present:
+t = t.replace('async _legacyScheduleConfigasync _legacyScheduleConfig', 'async _legacyScheduleConfig')
 
 p.write_text(t)
 assert "const CARD_VERSION = '2.2.0-beta.1'" in t
 assert 'return inv + clean + this._ramButton()' not in t
 assert 'Set cleanup_script to an existing script' in t
+assert 'async _legacyScheduleConfigasync' not in t
 print('OK', p.stat().st_size)

@@ -1049,9 +1049,8 @@ class RaspberryPiCard extends HTMLElement {
 
   async _validateScheduleScript() {
     const h = this._hass, script = this._c.cleanup_script;
-    if (!this._c.maintenance || script !== `script.${SETUP_IDS.script}` || !h.states[script]) throw new Error('Set up Maintenance in the card editor first.');
-    const current = await h.callApi('GET', `config/script/config/${SETUP_IDS.script}`);
-    if (!String(current?.description || '').startsWith('Made by the Raspberry Pi card') || /shell_command\.(camera_clips_cleanup|leftover_clean|tuya_local_custom_sync)/.test(JSON.stringify(current))) throw new Error('Reapply Maintenance in the card editor before scheduling cleanup.');
+    if (!this._c.maintenance) throw new Error('Enable Maintenance in the card editor first.');
+    if (!script || !h.states[script]) throw new Error('Set cleanup_script to an existing script entity (e.g. script.raspberry_pi_cleanup).');
     return script;
   }
 

@@ -1,10 +1,6 @@
 name: Assemble beta card
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.release/beta-2.2.0-parts/**'
-      - '.github/workflows/assemble-beta.yml'
 jobs:
   assemble:
     runs-on: ubuntu-latest
@@ -14,18 +10,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: beta-2.2.0
-      - name: Assemble raspberry-pi-card.js
+      - name: Fetch v2.1.9 card and mark as beta
         run: |
           set -euo pipefail
-          PARTS_DIR=".release/beta-2.2.0-parts"
-          test -d "$PARTS_DIR"
-          cat $(ls "$PARTS_DIR"/part*.b64 | sort) | base64 -d > dist/raspberry-pi-card.js
+          curl -fsSL -o dist/raspberry-pi-card.js \
+            "https://github.com/matanmesika/raspberry-pi-card/releases/download/v2.1.9/raspberry-pi-card.js"
+          # Version banner for HACS / console
+          sed -i "s/const CARD_VERSION = '2.1.9'/const CARD_VERSION = '2.2.0-beta.1'/" dist/raspberry-pi-card.js
+          # Keep setupMaintenance disabled (already throws in 2.1.9); reinforce message
+          sed -i "s/Manual Maintenance: copy and merge the YAML snippets./Beta 2.2.0: the card does not create or update scripts, automations or configuration. UI only./" dist/raspberry-pi-card.js
           node --check dist/raspberry-pi-card.js
-          head -c 80 dist/raspberry-pi-card.js
-          echo
+          grep -q "2.2.0-beta.1" dist/raspberry-pi-card.js
           wc -c dist/raspberry-pi-card.js
-          grep -q '2.2.0-beta.1' dist/raspberry-pi-card.js
-      - name: Commit assembled file
+      - name: Commit
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -33,6 +30,6 @@ jobs:
           if git diff --staged --quiet; then
             echo "No changes"
           else
-            git commit -m "beta 2.2.0-beta.1: assemble UI-only card from parts"
+            git commit -m "beta 2.2.0-beta.1: card from v2.1.9 (UI/manual, setup disabled)"
             git push origin HEAD:beta-2.2.0
           fi

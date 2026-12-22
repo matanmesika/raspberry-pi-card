@@ -1,9 +1,6 @@
 name: Assemble beta card
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.release/beta-2.2.0-parts/**'
 jobs:
   assemble:
     runs-on: ubuntu-latest
@@ -13,19 +10,42 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: beta-2.2.0
-      - name: Assemble from base64 parts
+      - name: Build 4-button beta from v2.1.9
         run: |
           set -euo pipefail
-          PARTS=".release/beta-2.2.0-parts"
-          ls -la "$PARTS"
-          cat $(ls "$PARTS"/part*.b64 | sort) | base64 -d > dist/raspberry-pi-card.js
+          curl -fsSL -o dist/raspberry-pi-card.js \
+            "https://github.com/matanmesika/raspberry-pi-card/releases/download/v2.1.9/raspberry-pi-card.js"
+          python3 << 'PY'
+          from pathlib import Path
+          p = Path('dist/raspberry-pi-card.js')
+          t = p.read_text()
+          t = t.replace("const CARD_VERSION = '2.1.9'", "const CARD_VERSION = '2.2.0-beta.1'")
+          old = "return inv + clean + advancedRows + (this._inventoryError && advancedRows ? `<p role=\"alert\">${esc(this._inventoryError)}</p>`:'') + this._ramButton() +"
+          new = "return clean + this._ramButton() +"
+          if old not in t:
+              # try alternate quote forms
+              old2 = "return inv + clean + advancedRows + (this._inventoryError && advancedRows ? `<p role=\"alert\">${esc(this._inventoryError)}</p>`:'') + this._ramButton() +"
+              print('OLD not found, searching...')
+              i = t.find('return inv + clean')
+              print('at', i, repr(t[i:i+200]) if i>=0 else None)
+              raise SystemExit('pattern not found')
+          t = t.replace(old, new, 1)
+          # reinforce setupMaintenance disabled message
+          t = t.replace(
+              "Manual Maintenance: copy and merge the YAML snippets.",
+              "Beta 2.2.0: the card does not create or update scripts, automations or configuration. UI only.",
+          )
+          p.write_text(t)
+          assert "const CARD_VERSION = '2.2.0-beta.1'" in t
+          assert 'return inv + clean + advancedRows' not in t
+          print('patched OK', p.stat().st_size)
+          PY
           node --check dist/raspberry-pi-card.js
-          grep -q '2.2.0-beta.1' dist/raspberry-pi-card.js
-          wc -c dist/raspberry-pi-card.js
+          grep -o "CARD_VERSION = '[^']*'" dist/raspberry-pi-card.js | head -1
       - name: Commit
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add dist/raspberry-pi-card.js
-          git commit -m "beta 2.2.0-beta.1: 4 maintenance buttons + scheduler (no Scan/Tuya)" || echo nochange
+          git commit -m "beta 2.2.0-beta.1: only Clean up, Free RAM, Scheduled cleanup, Health alerts"
           git push origin HEAD:beta-2.2.0

@@ -1,7 +1,7 @@
 // Raspberry Pi Card — a fixed-size Home Assistant card for the Raspberry Pi that runs Home Assistant.
 // The board photo and name come from Home Assistant's own hardware info, the numbers from the
 // System Monitor integration (found automatically), and the OS / disk / uptime from the Supervisor.
-const CARD_VERSION = '2.2.1';
+const CARD_VERSION = '2.2.2';
 /** What the card shows across a dashboard save (saving rebuilds the card): the open tab, pop-up and message. */
 let RP_KEEP;
 // Raspberry Pi logo shipped with the card.
@@ -172,48 +172,11 @@ const actionService = (t, hass) => {
   const names = [obj.startsWith('mobile_app_') ? obj : `mobile_app_${obj}`, dev && `mobile_app_${slug(dev.name_by_user || dev.name)}`].filter(Boolean);
   return names.find((n) => hass?.services?.notify?.[n]);
 };
-/* Message format: the title is "<icon> <name> - Notification" (or "… - Maintenance"); the details line shows the values
-   only. A label stays where two values of the same kind sit side by side (two times, two percentages, two temperatures,
-   two amounts of litres), or where the value alone says nothing (Password, Cycles, Credentials, Vehicle data, Video). */
-const NOTE_KEEP = new Set(['Password', 'Cycles', 'Credentials', 'Vehicle data', 'Video']);
-const NOTE_KIND = { time: ['Time', 'שעה', 'Starts', 'Ends', 'Date', 'Time range', 'Work hours', 'כניסת שבת', 'צאת שבת', 'כניסת חג', 'צאת חג', 'תחילת הצום', 'סיום', 'זמן כניסה', 'הדלקת נרות', 'שעת סיום', 'הדלקה בשקיעה', 'Since', 'Until', 'ניתן קודם', 'Scheduled time'], rooms: ['Rooms', 'Skipped'], dur: ['Runtime', 'Duration', 'Remaining', 'Timer'] };
-const noteKind = (label, value) => {
-  if (/'%'|~ ?'%'|\}\}%|\d%/.test(value)) return 'percent';
-  if (/°/.test(value)) return 'temp';
-  if (/(\}\}|\d) L\b/.test(value)) return 'liters';
-  if (/%H:%M|strftime\(|timestamp_custom/.test(value)) return 'time';
-  for (const [k, list] of Object.entries(NOTE_KIND)) if (list.includes(label)) return k;
-  return `own:${label}`;
-};
-const noteSplit = (s) => {
-  const out = []; let cur = '', i = 0, depth = 0;
-  while (i < s.length) {
-    const two = s.slice(i, i + 2);
-    if (two === '{{' || two === '{%') { depth++; cur += two; i += 2; continue; }
-    if ((two === '}}' || two === '%}') && depth > 0) { depth--; cur += two; i += 2; continue; }
-    if (depth === 0 && s.slice(i, i + 3) === ' · ') { out.push(cur); cur = ''; i += 3; continue; }
-    cur += s[i]; i++;
-  }
-  out.push(cur); return out;
-};
-const NOTE_LABEL = /^((?:\s*\{%-?[^%]*-?%\})*\s*)([A-Za-z][A-Za-z ]{0,18}[A-Za-z]|[A-Za-z]|[\u0590-\u05FF][\u0590-\u05FF ]{0,18}[\u0590-\u05FF]):\s+([\s\S]+)$/;
-const noteEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const plainMessage = (text) => {
-  const lines = String(text).split('\n'); if (lines.length < 2) return text;
-  const segs = lines.map((l, i) => (i === 0 ? null : noteSplit(l)));
-  const counts = {};
-  segs.forEach((ss) => ss && ss.forEach((sg) => { const m = sg.match(NOTE_LABEL); if (m) { const k = noteKind(m[2].trim(), m[3]); counts[k] = (counts[k] || 0) + 1; } }));
-  return lines.map((l, i) => (i === 0 ? l : segs[i].map((sg) => {
-    const m = sg.match(NOTE_LABEL); if (!m) return sg;
-    const label = m[2].trim();
-    if (NOTE_KEEP.has(label) || counts[noteKind(label, m[3])] >= 2) return sg;
-    return m[1] + m[3].replace(new RegExp(`%\\}${noteEsc(label)}: `, 'g'), '%}');
-  }).join(' · '))).join('\n');
-};
+/* Message format: the title is "<icon> <name> - Notification" (or "… - Maintenance"); the message keeps its labels. */
 const noteTitle = (t) => (/Maintenance|Notification|תחזוקה|התראה/.test(String(t)) ? t : `${t} - Notification`);
 
 /** One message to every target: phones and other notify entities, notify services, or Home Assistant notifications. */
-const sendTo = (c, hass, heading, text, id, extra, title = noteTitle(heading), message = plainMessage(text)) => targetsOf(c, hass).map((t) => actionService(t, hass) ? `notify.${actionService(t, hass)}` : t).map((t) => (t === HA_NOTIFICATIONS
+const sendTo = (c, hass, heading, text, id, extra, title = noteTitle(heading), message = text) => targetsOf(c, hass).map((t) => actionService(t, hass) ? `notify.${actionService(t, hass)}` : t).map((t) => (t === HA_NOTIFICATIONS
   ? { action: 'persistent_notification.create', data: { notification_id: id, title, message } }
   : hass?.states?.[t] || !hass?.services?.notify?.[objId(t)]
     ? { action: 'notify.send_message', target: { entity_id: t }, data: { title, message }, continue_on_error: true }
@@ -517,7 +480,7 @@ const cleanupScript = (c, hass) => {
   const when = (k, extra) => [{ condition: 'template', value_template: extra ? `{{ '${k}' in steps and (${extra}) }}` : has(k) }];
   const say = (message) => ({ sequence: targetsOf(c, hass).flatMap((t) => {
     const svc = actionService(t, hass);
-    return svc ? [{ action: `notify.${svc}`, data: { title: '🔧 Raspberry Pi - Maintenance', message: plainMessage(message), data: { group: 'raspberry_pi' } }, continue_on_error: true }]
+    return svc ? [{ action: `notify.${svc}`, data: { title: '🔧 Raspberry Pi - Maintenance', message: message, data: { group: 'raspberry_pi' } }, continue_on_error: true }]
       : sendTo({ notify: [t] }, hass, '🔧 Raspberry Pi - Maintenance', message, 'raspberry_pi_cleanup', { data: { group: 'raspberry_pi' } });
   }) });
   const helper = (args, into, fallback) => [

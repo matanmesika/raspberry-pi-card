@@ -37,8 +37,8 @@ test('registers the card, the editor and the card picker entry', () => {
   assert.ok(get('window.customCards').some((c) => c.type === 'raspberry-pi-card'));
 });
 
-test('version is 2.2.1', () => {
-  assert.match(src, /CARD_VERSION = '2\.2\.1'/);
+test('version is 2.2.2', () => {
+  assert.match(src, /CARD_VERSION = '2\.2\.2'/);
 });
 
 test('finds the System Monitor sensors by themselves', () => {

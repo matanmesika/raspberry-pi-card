@@ -1,8 +1,20 @@
 # Raspberry Pi Card — 2.2.0
 
 [![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=matanmesika&repository=raspberry-pi-card&category=plugin)
+[![Release](https://img.shields.io/github/v/release/matanmesika/raspberry-pi-card)](https://github.com/matanmesika/raspberry-pi-card/releases/latest)
+[![Validate](https://github.com/matanmesika/raspberry-pi-card/actions/workflows/validate.yml/badge.svg)](https://github.com/matanmesika/raspberry-pi-card/actions/workflows/validate.yml)
 
 A Home Assistant card for the Raspberry Pi that runs Home Assistant: board photo, CPU/RAM gauges, System / Network / Memory tabs, and optional maintenance for administrators.
+
+## Screenshots
+
+| System | Network | Memory | Maintenance |
+| :---: | :---: | :---: | :---: |
+| ![System tab](docs/system.webp) | ![Network tab](docs/network.webp) | ![Memory tab](docs/memory.webp) | ![Maintenance tab](docs/maintenance.webp) |
+
+| Health alerts | Scheduled cleanup | Software | Free up RAM |
+| :---: | :---: | :---: | :---: |
+| ![Health alerts pop-up](docs/health.webp) | ![Scheduled cleanup pop-up](docs/schedule.webp) | ![Software pop-up](docs/software.webp) | ![RAM pop-up](docs/ram.webp) |
 
 ## What it does
 

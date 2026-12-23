@@ -12,6 +12,16 @@ jobs:
           node-version: '22'
       - run: node --check dist/raspberry-pi-card.js
       - run: node --test tests/test_raspberry_pi_card.cjs
+  helper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install pytest
+      - run: python -m py_compile dist/raspberry_pi_maintenance.py
+      - run: python -m pytest -q tests/test_raspberry_pi_maintenance.py
   hacs:
     runs-on: ubuntu-latest
     steps:

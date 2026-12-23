@@ -47,4 +47,4 @@ jobs:
           version=$(node -p "require('fs').readFileSync('dist/raspberry-pi-card.js','utf8').match(/const CARD_VERSION = '([^']+)'/)[1]")
           tag="v$version"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Raspberry Pi Card $tag" --notes-file "docs/releases/$tag.md" --latest dist/raspberry-pi-card.js
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Raspberry Pi Card $tag" --notes-file "docs/releases/$tag.md" --latest dist/raspberry-pi-card.js dist/raspberry_pi_maintenance.py
